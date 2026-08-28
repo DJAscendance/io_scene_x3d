@@ -45,6 +45,7 @@ third-party or archive content is committed here.
 | `05_smoke.x3d` | XML-encoding smoke test, proving the X3D path is unaffected by classic-syntax changes |
 | `06_multiline_string_escaped_quotes.wrl` | Escaped quotes and an escaped backslash inside a multiline string; carries an **odd** number of escaped quotes so a parity regression cannot cancel out |
 | `07_mfstring_many_entries.wrl` | A standards-valid **single-line** 70-entry MFString, ending with an empty string, an escaped backslash and an escaped quote |
+| `08_animation_position_route.wrl` | A DEF'd `Transform` driven by a `PositionInterpolator` through a `ROUTE`, reaching the animation importer and its Blender Action construction |
 
 ## A note on the unterminated fixture
 
@@ -141,3 +142,53 @@ uncontrolled `UnicodeEncodeError` escaping the operator. Corrupt gzip content no
 reaches the existing failure path, printing a traceback and returning `None`, which
 surfaces as the usual "Failed to open file" warning instead of silently parsing
 binary as VRML.
+
+## A note on the animation fixture
+
+`08_animation_position_route.wrl` exists to reach `action_fcurve_ensure()`, which is
+the only place the importer touches Blender's Action API. Getting there needs a
+complete `ROUTE` chain, not just an interpolator: `importRoute()` only builds an
+Action when it sees a `value_changed` -> `set_position` route whose two DEF names both
+resolve. Dropping the `ROUTE` line, or the `DEF` on either node, makes the file import
+as ordinary static geometry and the animation tests stop testing anything.
+
+The `TimeSensor` and its `fraction_changed` route are not strictly required to build
+the Action, but real files always drive an interpolator from a clock and the importer
+walks that route too, so the fixture keeps it.
+
+The numbers are load-bearing:
+
+- `key [ 0.0, 10.0 ]` are whole frame numbers, so the test can assert exact keyframe
+  co-ordinates instead of comparing against an interpolated fraction.
+- `keyValue [ 1 2 3, 4 5 6 ]` gives every axis a **distinct** pair of values. A fixture
+  animating all three axes identically would pass even if the importer mixed up
+  `array_index`, and one animating a single axis would not catch it at all.
+
+Blender 4.4 replaced the flat `action.fcurves` list with layered actions, and 5.0
+removed the old attribute outright, so on current Blender the pre-4.4 branch raises
+`AttributeError: 'Action' object has no attribute 'fcurves'`. The layered branch does
+not work by itself either: `bpy.data.actions.new()` returns an action with **no**
+layer, strip or slot, so indexing `action.layers[0]` raises `IndexError` until that
+scaffolding is created.
+
+`test_animation_route_preserves_key_values` deliberately checks the evaluated object
+transform as well as the stored keyframes. A layered action only evaluates through the
+slot its ID is bound to, and Blender auto-binds only when a slot name happens to match
+the object name — which imported names do not. Without an explicit bind the object ends
+up owning a full, correct set of F-Curves and still never moving, so the stored-keyframe
+assertions alone would pass against animation that does nothing.
+
+## A note on the version-predicate tests
+
+`blender_version_higher_44` is computed once, at import time, from the running
+Blender's version, so it cannot be re-tested by importing the module again, and
+`bpy.app.version` is read-only. The three `test_version_predicate_*` cases instead lift
+the assignment's right-hand side out of `source/__init__.py` with `ast` and evaluate
+**that same expression** against version tuples this machine does not have.
+
+This is what makes the future-major property testable: the original spelling,
+`version[0] > 4 and version[1] >= 4`, is false on 4.4 itself and on every 5.x release
+whose minor number is below 4, yet true on 5.4 — a bug no single-version run could
+have found. `test_version_predicate_matches_running_blender` ties the lifted
+expression back to the flag the add-on actually computed, so the other two cannot pass
+against an expression that is no longer the one in use.

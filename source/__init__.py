@@ -53,7 +53,11 @@ from .prefs import X3D_Preferences
 
 blender_version = bpy.app.version
 blender_version_higher_279 = blender_version[0] > 2 or (blender_version[0] == 2 and blender_version[1] >= 79)
-blender_version_higher_44 = blender_version[0] > 4 and blender_version[1] >= 4
+# Blender 4.4 replaced the flat ``action.fcurves`` list with layered actions,
+# and 5.0 removed the old attribute.  Compare the version as a tuple: spelling
+# this out term by term previously read ``[0] > 4 and [1] >= 4``, which is false
+# on 4.4 itself and on every 5.x release whose minor happens to be below 4.
+blender_version_higher_44 = blender_version >= (4, 4)
 
 lang = get_language()
 

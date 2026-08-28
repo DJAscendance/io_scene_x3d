@@ -4025,16 +4025,57 @@ def download_audio(url, output_path=None):
 
 
 # def importTimeSensor(node):
-def action_fcurve_ensure(action, data_path, array_index):
+def action_fcurves_get(action):
+    """Return the F-Curve collection to read and write for ``action``.
+
+    Blender 4.4 replaced the flat ``action.fcurves`` list with layered actions,
+    so both spellings have to be supported.  A newly created action carries no
+    layer, strip or slot at all, and indexing those empty collections raises
+    IndexError, so the layered path has to build that scaffolding before there
+    is anywhere to keep a curve.
+    """
     from . import blender_version_higher_44
-    # blender 4.4 has new api, so support both 4.4. and 4.2 api
-    for fcu in action.layers[0].strips[0].channelbag(action.slots[0]).fcurves\
-        if blender_version_higher_44 else action.fcurves:
+
+    if not blender_version_higher_44:
+        return action.fcurves
+
+    layer = action.layers[0] if action.layers else action.layers.new("Layer")
+    strip = layer.strips[0] if layer.strips else layer.strips.new(type='KEYFRAME')
+    slot = action.slots[0] if action.slots else action.slots.new('OBJECT', action.name)
+
+    channelbag = strip.channelbag(slot)
+    if channelbag is None:
+        channelbag = strip.channelbags.new(slot)
+
+    return channelbag.fcurves
+
+
+def action_slot_bind(animation_data, action):
+    """Point ``animation_data`` at the slot holding ``action``'s curves.
+
+    A layered action stores its curves per slot, and only evaluates through
+    the slot the ID is bound to.  Blender picks that automatically when a slot
+    name matches the ID, which imported names are not guaranteed to do, so an
+    unbound assignment yields an object that owns a full set of curves and
+    still never moves.
+    """
+    from . import blender_version_higher_44
+
+    if not blender_version_higher_44:
+        return
+
+    if animation_data.action_slot is None and action.slots:
+        animation_data.action_slot = action.slots[0]
+
+
+def action_fcurve_ensure(action, data_path, array_index):
+    fcurves = action_fcurves_get(action)
+
+    for fcu in fcurves:
         if fcu.data_path == data_path and fcu.array_index == array_index:
             return fcu
 
-    return (action.layers[0].strips[0].channelbag(action.slots[0]).fcurves
-            if blender_version_higher_44 else action.fcurves).new(data_path=data_path, index=array_index)
+    return fcurves.new(data_path=data_path, index=array_index)
 
 
 def translatePositionInterpolator(node, action, ancestry):
@@ -4314,6 +4355,7 @@ def load_web3d(
                     node.blendData.animation_data_create()
 
                 node.blendData.animation_data.action = action
+                action_slot_bind(node.blendData.animation_data, action)
 
     # Add in hierarchy
     if PREF_FLAT is False:

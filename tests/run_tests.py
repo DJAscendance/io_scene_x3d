@@ -90,6 +90,53 @@ def import_fixture(filename):
     return import_path(os.path.join(FIXTURES, filename))
 
 
+def animated_object(fixture):
+    """Import ``fixture`` and return the one object carrying an action."""
+    import_fixture(fixture)
+    animated = [o for o in bpy.data.objects
+                if o.animation_data is not None and o.animation_data.action is not None]
+    assert len(animated) == 1, (
+        "expected exactly one animated object, got %r"
+        % ([o.name for o in animated],))
+    return animated[0]
+
+
+def version_predicate_source():
+    """Return the shipped ``blender_version_higher_44`` expression, compiled.
+
+    The flag is evaluated once at import time from the running Blender's
+    version, so it cannot be re-tested by importing the module again.  Lifting
+    the expression out of the source lets the same code that ships be checked
+    against version tuples this machine does not have.
+    """
+    import ast
+
+    with open(os.path.join(SOURCE_DIR, "__init__.py"), encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "blender_version_higher_44"
+                        for t in node.targets)):
+            return compile(ast.Expression(node.value), "<version-predicate>", "eval")
+
+    raise AssertionError("no top-level blender_version_higher_44 assignment found")
+
+
+def evaluate_version_predicate(code, version):
+    """Evaluate the shipped predicate as if Blender reported ``version``."""
+    class _App(object):
+        pass
+
+    class _Bpy(object):
+        pass
+
+    app, stub = _App(), _Bpy()
+    app.version = version
+    stub.app = app
+    return bool(eval(code, {"blender_version": version, "bpy": stub}))
+
+
 @contextlib.contextmanager
 def gzipped_fixture(filename, suffix):
     """Yield a gzip-compressed copy of a fixture, named with ``suffix``.
@@ -452,6 +499,143 @@ def test_file_opener_detects_gzip_by_content():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_version_predicate_selects_modern_action_api():
+    """``blender_version_higher_44`` must mean exactly "4.4 or newer".
+
+    The expression previously read ``version[0] > 4 and version[1] >= 4``,
+    which is false on 4.4 itself and on any 5.x release whose minor number is
+    below 4, so current Blender silently took the pre-4.4 branch.  Each
+    representative version is checked against the shipped expression rather
+    than against a restatement of it.
+    """
+    code = version_predicate_source()
+
+    expected = {
+        (4, 2, 0): False,
+        (4, 3, 0): False,
+        (4, 4, 0): True,
+        (4, 5, 0): True,
+        (5, 0, 0): True,
+        (5, 2, 0): True,
+        (6, 0, 0): True,
+    }
+
+    wrong = {v: evaluate_version_predicate(code, v)
+             for v, want in expected.items()
+             if evaluate_version_predicate(code, v) != want}
+    assert not wrong, (
+        "version predicate misclassifies %s"
+        % ", ".join("%r -> %r (want %r)" % (v, got, expected[v])
+                    for v, got in sorted(wrong.items())))
+
+
+def test_version_predicate_is_future_major_safe():
+    """No future major release may fall back to the removed legacy API.
+
+    ``action.fcurves`` was deleted in 5.0, so a predicate that stops being
+    true at some later version is not merely stale, it is broken.  Minor
+    numbers below 4 are included because that is precisely where the original
+    ``and`` spelling failed.
+    """
+    code = version_predicate_source()
+
+    for major in range(4, 10):
+        for minor in (0, 1, 3, 4, 9):
+            version = (major, minor, 0)
+            if version < (4, 4):
+                continue
+            assert evaluate_version_predicate(code, version), (
+                "Blender %r would take the removed pre-4.4 action.fcurves path"
+                % (version,))
+
+
+def test_version_predicate_matches_running_blender():
+    """The flag the add-on actually computed must agree with the source."""
+    ext = load_extension()
+    code = version_predicate_source()
+    running = tuple(bpy.app.version)
+
+    assert ext.blender_version_higher_44 == evaluate_version_predicate(code, running), (
+        "imported flag %r disagrees with the expression for %r"
+        % (ext.blender_version_higher_44, running))
+    assert ext.blender_version_higher_44 == (running >= (4, 4)), (
+        "Blender %r classified as %r" % (running, ext.blender_version_higher_44))
+
+
+def test_animation_route_imports_curves():
+    """A ROUTEd PositionInterpolator must produce real, reachable F-Curves.
+
+    On Blender 4.4+ an action keeps its curves inside
+    ``layers[0].strips[0].channelbag(slot)`` and a freshly created action has
+    none of those, so the importer has to build them.  Asserting only that the
+    operator returned ``{'FINISHED'}`` would pass against scaffolding that
+    holds no animation at all, so the curves and their keyframes are checked.
+    """
+    ext = load_extension()
+    obj = animated_object("08_animation_position_route.wrl")
+    action = obj.animation_data.action
+
+    if ext.blender_version_higher_44:
+        assert len(action.layers) == 1, "expected one layer, got %d" % len(action.layers)
+        assert len(action.slots) == 1, "expected one slot, got %d" % len(action.slots)
+        strip = action.layers[0].strips[0]
+        channelbag = strip.channelbag(action.slots[0])
+        assert channelbag is not None, "no channelbag for the action's slot"
+        fcurves = channelbag.fcurves
+        assert obj.animation_data.action_slot is not None, (
+            "action assigned without binding a slot: the curves exist but "
+            "would never be evaluated")
+    else:
+        fcurves = action.fcurves
+
+    by_index = {f.array_index: f for f in fcurves if f.data_path == "location"}
+    assert set(by_index) == {0, 1, 2}, (
+        "expected location curves on all three axes, got %r" % (sorted(by_index),))
+
+    for axis, curve in sorted(by_index.items()):
+        assert len(curve.keyframe_points) == 2, (
+            "axis %d has %d keyframes, expected 2" % (axis, len(curve.keyframe_points)))
+
+
+def test_animation_route_preserves_key_values():
+    """The imported curve endpoints must match the fixture's keyValue pairs.
+
+    Fixture ``08`` interpolates ``1 2 3`` to ``4 5 6`` over keys ``0`` and
+    ``10``.  Both the stored keyframes and the evaluated object transform are
+    checked: an action whose slot is never bound stores correct keyframes and
+    still leaves the object motionless, which the stored-value check alone
+    would not catch.
+    """
+    obj = animated_object("08_animation_position_route.wrl")
+    action = obj.animation_data.action
+
+    ext = load_extension()
+    if ext.blender_version_higher_44:
+        fcurves = action.layers[0].strips[0].channelbag(action.slots[0]).fcurves
+    else:
+        fcurves = action.fcurves
+
+    expected = {0: (1.0, 4.0), 1: (2.0, 5.0), 2: (3.0, 6.0)}
+    for curve in fcurves:
+        if curve.data_path != "location":
+            continue
+        keys = sorted((k.co[0], k.co[1]) for k in curve.keyframe_points)
+        assert [k[0] for k in keys] == [0.0, 10.0], (
+            "axis %d keyed at %r, expected frames 0 and 10"
+            % (curve.array_index, [k[0] for k in keys]))
+        got = (round(keys[0][1], 4), round(keys[1][1], 4))
+        assert got == expected[curve.array_index], (
+            "axis %d holds %r, expected %r"
+            % (curve.array_index, got, expected[curve.array_index]))
+
+    for frame, want in ((0, (1.0, 2.0, 3.0)), (10, (4.0, 5.0, 6.0))):
+        bpy.context.scene.frame_set(frame)
+        got = tuple(round(v, 4) for v in obj.location)
+        assert got == want, (
+            "at frame %d the object sits at %r, expected %r -- the action is "
+            "present but not being evaluated" % (frame, got, want))
+
+
 def test_self_test_sentinel():
     """Always fails. Only registered under --self-test."""
     raise AssertionError("intentional failure proving the runner reports failures")
@@ -472,6 +656,11 @@ TESTS = [
     test_gzip_compressed_wrl_imports,
     test_gzip_compressed_x3dz_imports,
     test_file_opener_detects_gzip_by_content,
+    test_version_predicate_selects_modern_action_api,
+    test_version_predicate_is_future_major_safe,
+    test_version_predicate_matches_running_blender,
+    test_animation_route_imports_curves,
+    test_animation_route_preserves_key_values,
 ]
 
 if SELF_TEST:

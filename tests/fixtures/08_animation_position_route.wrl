@@ -1,0 +1,44 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+#
+# Minimal VRML97 animation reaching action_fcurve_ensure(): a DEF'd Transform
+# driven by a PositionInterpolator through a ROUTE.  The TimeSensor is present
+# because real-world files always drive an interpolator from one, but the
+# importer only needs the value_changed -> set_position ROUTE to build the
+# Action.
+#
+# The keys are deliberately whole frame numbers and the keyValues deliberately
+# distinct per axis, so a test can assert the imported curve endpoints rather
+# than merely that some animation object was created.
+
+DEF MOVER Transform {
+  translation 0 0 0
+  children [
+    Shape {
+      appearance Appearance {
+        material Material {
+          diffuseColor 0.2 0.6 0.9
+        }
+      }
+      geometry IndexedFaceSet {
+        coord Coordinate {
+          point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ]
+        }
+        coordIndex [ 0, 1, 2, 3, -1 ]
+      }
+    }
+  ]
+}
+
+DEF CLOCK TimeSensor {
+  cycleInterval 10.0
+  loop TRUE
+}
+
+DEF MOVERPI PositionInterpolator {
+  key [ 0.0, 10.0 ]
+  keyValue [ 1 2 3, 4 5 6 ]
+}
+
+ROUTE CLOCK.fraction_changed TO MOVERPI.set_fraction
+ROUTE MOVERPI.value_changed TO MOVER.set_position
