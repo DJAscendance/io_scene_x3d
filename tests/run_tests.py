@@ -230,6 +230,103 @@ def test_escaped_quotes_do_not_terminate_string():
             "escaped-quote round trip lost %r; got: %r" % (expected, url[:200]))
 
 
+def _mfstring_text(count):
+    """One line holding `count` quoted entries, as vrml_count_quote sees it."""
+    return " ".join('"entry %02d"' % k for k in range(count))
+
+
+def test_quote_count_handles_many_quoted_entries():
+    """vrml_count_quote must not cap how many quoted entries it will count.
+
+    Each iteration of its loop consumes one *pair* of quotes, and the old
+    fixed budget of 64 iterations therefore refused any text holding more
+    than 64 entries -- fewer still when trailing characters forced one extra
+    iteration.  Nothing about that limit is a property of VRML97.
+    """
+    ext = load_extension()
+    count_quote = ext.import_x3d.vrml_count_quote
+
+    for count in (0, 1, 63, 64, 65, 70, 200):
+        expected = count * 2
+        got = count_quote(_mfstring_text(count))
+        assert got == expected, (
+            "%d entries: expected %d quotes, got %d" % (count, expected, got))
+
+    # Trailing text costs one extra iteration, which used to lower the ceiling.
+    assert count_quote(_mfstring_text(70) + " ]") == 140
+
+
+def test_quote_count_semantics_preserved():
+    """Escapes, empty strings and unmatched quotes must count as before.
+
+    Only the iteration budget changes; every counting rule stays put.
+    """
+    ext = load_extension()
+    count_quote = ext.import_x3d.vrml_count_quote
+
+    cases = [
+        ("", 0),                              # no text
+        ("no quotes here", 0),                # no quotes
+        ('""', 2),                            # empty string
+        ('"a" "b"', 4),                       # two ordinary entries
+        (r'"has \" escaped quote"', 2),       # escaped quote is not a delimiter
+        (r'"has \\ escaped backslash"', 2),   # escaped backslash likewise
+        ('"unmatched', 1),                    # lone opening quote
+    ]
+    for text, expected in cases:
+        got = count_quote(text)
+        assert got == expected, (
+            "%r: expected %d, got %d" % (text, expected, got))
+
+
+def test_mfstring_many_entries_fixture():
+    """A valid single-line MFString of 70 entries must import.
+
+    This is the end-to-end form of the quote-counting regression.  The fixture
+    keeps the whole list on one physical line and puts a quoted ``title``
+    field ahead of it, which is what routes the line through the node
+    classification path that calls ``vrml_count_quote()``.  With the old fixed
+    budget the importer aborted on the whole file; the geometry after
+    ``WorldInfo`` is what proves parsing got past the list.
+
+    Entries are held as raw quoted tokens at this level, so they are asserted
+    in that form rather than as unescaped Python strings.
+    """
+    r = import_fixture("07_mfstring_many_entries.wrl")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+    assert r["polys"] == 1, "expected 1 face, got %d" % r["polys"]
+
+    ext = load_extension()
+    root, msg = ext.import_x3d.vrml_parse(
+        os.path.join(FIXTURES, "07_mfstring_many_entries.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    found = []
+
+    def collect(node):
+        try:
+            if node.getSpec() == "WorldInfo":
+                found.append(node)
+        except Exception:  # noqa: BLE001 - root/array nodes have no spec
+            pass
+        for child in getattr(node, "children", []):
+            collect(child)
+
+    collect(root)
+    assert found, "WorldInfo node not found in parsed fixture"
+
+    info = found[0].getChildByName("info")
+    assert info is not None, "info array not found"
+    entries = info.fields
+    assert len(entries) == 70, "expected 70 entries, got %d" % len(entries)
+    assert entries[0] == '"entry 00"', "first entry lost: %r" % (entries[0],)
+    assert entries[33] == '"entry 33"', "middle entry lost: %r" % (entries[33],)
+    assert entries[-1] == '"ordinary value"', "last entry lost: %r" % (entries[-1],)
+    assert entries[-4] == '""', "empty-string entry lost: %r" % (entries[-4],)
+    assert entries[-2] == r'"value with \"escaped quote\""', (
+        "escaped-quote entry lost: %r" % (entries[-2],))
+
+
 def test_x3d_smoke():
     """The XML path must be unaffected by classic-syntax changes."""
     r = import_fixture("05_smoke.x3d")
@@ -249,6 +346,9 @@ TESTS = [
     test_unterminated_string_does_not_raise_index_error,
     test_unterminated_string_at_eof_is_controlled,
     test_escaped_quotes_do_not_terminate_string,
+    test_quote_count_handles_many_quoted_entries,
+    test_quote_count_semantics_preserved,
+    test_mfstring_many_entries_fixture,
     test_x3d_smoke,
 ]
 

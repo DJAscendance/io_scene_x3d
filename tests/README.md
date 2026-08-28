@@ -44,6 +44,7 @@ third-party or archive content is committed here.
 | `04_multiline_string_unterminated.wrl` | Malformed on purpose: the string is never closed before EOF |
 | `05_smoke.x3d` | XML-encoding smoke test, proving the X3D path is unaffected by classic-syntax changes |
 | `06_multiline_string_escaped_quotes.wrl` | Escaped quotes and an escaped backslash inside a multiline string; carries an **odd** number of escaped quotes so a parity regression cannot cancel out |
+| `07_mfstring_many_entries.wrl` | A standards-valid **single-line** 70-entry MFString, ending with an empty string, an escaped backslash and an escaped quote |
 
 ## A note on the unterminated fixture
 
@@ -72,3 +73,31 @@ Script body while leaving the following `Shape` intact. The test therefore parse
 fixture and asserts on the `url` field value itself, checking that `\"` resolves to `"`
 and `\\` to a single backslash. Verified by mutation: disabling escape skipping in
 `vrml_find_quote()` turns this test red.
+
+## A note on the many-entry MFString fixture
+
+Fixture `07` is a real end-to-end regression, not a characterization case: it aborts
+the importer outright before the fixed iteration budget was removed from
+`vrml_count_quote()`, and imports cleanly afterwards.
+
+Two details of its shape are load-bearing, and both are easy to lose by accident:
+
+- **The list is on one physical line.** `vrmlFormat()` splits a list written one entry
+  per line, and each of those short lines then carries only a pair or two of quotes —
+  well under any ceiling. Reformatting this fixture across lines makes it pass against
+  the unfixed parser and silently retires the regression.
+- **A quoted `title` field precedes it.** That is what routes the long line through the
+  node-classification path (`is_nodeline` / `getNodePreText`) that calls
+  `vrml_count_quote()`. Without a preceding quoted field the same list imports fine even
+  unfixed.
+
+Measured against the parser as it stood before the fix, the boundary is exactly 64
+entries passing and 65 failing, both at the helper and end to end.
+
+`test_quote_count_handles_many_quoted_entries` covers the same boundary directly at the
+helper. The two together are stronger than either alone: the helper test pins the
+arithmetic, the fixture pins the importer behaviour a user would actually hit.
+
+Prevalence, for honesty: the frozen 250-file sample corpus contained **no** file using
+this formatting, and the largest count seen there in one call was four. The bug is
+standards-valid and real, but was not common in that sample.

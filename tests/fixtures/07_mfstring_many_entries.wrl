@@ -1,0 +1,26 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+# A standards-valid MFString of 70 entries held on ONE physical line.
+#
+# The entry count is past the 64-pair ceiling vrml_count_quote() used to
+# impose on a single call, and the preceding quoted "title" field is what
+# routes this line through the node-classification path that calls it, so
+# this file aborts the importer outright without that fix.
+#
+# The last four entries also cover an empty string and VRML97 escaping, so
+# lifting the ceiling cannot quietly change those.
+
+WorldInfo {
+  title "many entries"
+  info [ "entry 00" "entry 01" "entry 02" "entry 03" "entry 04" "entry 05" "entry 06" "entry 07" "entry 08" "entry 09" "entry 10" "entry 11" "entry 12" "entry 13" "entry 14" "entry 15" "entry 16" "entry 17" "entry 18" "entry 19" "entry 20" "entry 21" "entry 22" "entry 23" "entry 24" "entry 25" "entry 26" "entry 27" "entry 28" "entry 29" "entry 30" "entry 31" "entry 32" "entry 33" "entry 34" "entry 35" "entry 36" "entry 37" "entry 38" "entry 39" "entry 40" "entry 41" "entry 42" "entry 43" "entry 44" "entry 45" "entry 46" "entry 47" "entry 48" "entry 49" "entry 50" "entry 51" "entry 52" "entry 53" "entry 54" "entry 55" "entry 56" "entry 57" "entry 58" "entry 59" "entry 60" "entry 61" "entry 62" "entry 63" "entry 64" "entry 65" "" "value with \\ backslash" "value with \"escaped quote\"" "ordinary value" ]
+}
+
+Shape {
+  appearance Appearance {
+    material Material { diffuseColor 0.4 0.7 0.6 }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

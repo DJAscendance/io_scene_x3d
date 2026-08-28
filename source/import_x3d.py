@@ -77,12 +77,11 @@ def vrml_count_quote(text):
     """
     returnCount = 0
     j = 0
-    LOOP_GUARD = 64
+    # Each iteration consumes a whole pair of quotes and leaves `j` past the
+    # closing one, so `j` advances by at least two every time and the scan is
+    # bounded by the length of the text. There is no need to cap how many
+    # quoted entries a line may hold.
     while j < len(text):
-        LOOP_GUARD -= 1
-        if LOOP_GUARD < 0:
-            raise Exception("infinite loop error in vrml_count_quote")
-
         nj = text.find('"',j)
         if nj == -1:
             break
