@@ -1197,7 +1197,22 @@ class vrmlNode(object):
                 key = words[words.index('USE') + 1]
                 self.id = (words[0],)
 
-                self.reference = self.getDefDict()[key]
+                try:
+                    self.reference = self.getDefDict()[key]
+                except KeyError:
+                    # A USE naming a DEF that was never established is malformed
+                    # input, not a supported construct, but it is common enough in
+                    # historical content that aborting the whole import over it
+                    # loses every other node in the file.  Drop the unresolvable
+                    # reference from the tree the same way the X3D path does, so
+                    # nothing downstream can traverse a half-built reference node,
+                    # and carry on from the same token position a resolved USE
+                    # would have left us at.
+                    logger.warning(
+                        "USE references undefined DEF %r (line %d); skipping reference" %
+                        (key, self.lineno))
+                    if self.parent is not None:
+                        self.parent.children.remove(self)
                 return new_i
 
             self.id = tuple(words)

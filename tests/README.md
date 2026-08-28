@@ -46,6 +46,12 @@ third-party or archive content is committed here.
 | `06_multiline_string_escaped_quotes.wrl` | Escaped quotes and an escaped backslash inside a multiline string; carries an **odd** number of escaped quotes so a parity regression cannot cancel out |
 | `07_mfstring_many_entries.wrl` | A standards-valid **single-line** 70-entry MFString, ending with an empty string, an escaped backslash and an escaped quote |
 | `08_animation_position_route.wrl` | A DEF'd `Transform` driven by a `PositionInterpolator` through a `ROUTE`, reaching the animation importer and its Blender Action construction |
+| `10_use_def_valid.wrl` | Control: a DEF'd `Shape` reused by name later in the same file |
+| `11_use_def_transform.wrl` | Control: the same reuse over a `Transform`, so the reused node carries children of its own |
+| `12_use_undefined_dangling.wrl` | **Malformed on purpose**: `USE` names a DEF that is never declared, with valid geometry after it |
+| `13_use_undefined_multiple.wrl` | **Malformed on purpose**: two separate unresolvable `USE` references with valid geometry between and after them |
+| `14_use_forward_reference.wrl` | **Malformed on purpose**: a `USE` that precedes its own `DEF` |
+| `15_use_undefined_sfnode_field.wrl` | **Malformed on purpose**: a `Script` whose `SFNode` field value is a dangling `USE`, beside a resolvable one — the corpus mechanism |
 
 ## A note on the unterminated fixture
 
@@ -239,3 +245,56 @@ the `chdir` the test would still pass on a resolver that leaned on the CWD.
 X3D/XML is unaffected: `x3dNode` overrides `parse()` entirely and X3D `Inline` is an
 upstream `# TODO`, so an `<Inline>` element imports as an empty scene both before and
 after this change. The repaired code path is classic-VRML only.
+
+## The unresolved-`USE` fixtures (`10`–`15`)
+
+`10` and `11` are the valid controls and must keep resolving exactly as they did:
+`castle-model-converter --validate` accepts both with no warnings at all. Everything
+asserted about them — two meshes, 16 vertices, and the parser's reference binding to
+the DEF'd node itself — is unchanged behaviour, so these two pass on the unpatched
+source as well. That is the point of a control.
+
+**`12`, `13`, `14` and `15` are intentionally malformed and are not standards-valid
+regressions.** VRML97 resolves a `USE` against a name already established in the same
+namespace, and none of these files provide one. Castle rejects every one of them:
+
+| Fixture | `castle-model-converter --validate` |
+|---|---|
+| `12_use_undefined_dangling.wrl` | rejected — *node name "MissingThing" undefined* |
+| `13_use_undefined_multiple.wrl` | rejected — *node name "MissingOne" undefined* |
+| `14_use_forward_reference.wrl` | rejected — *node name "LaterBox" undefined* |
+| `15_use_undefined_sfnode_field.wrl` | rejected — *node name "NoSuchNode" undefined* |
+
+Do not "fix" these files. A later reader who repairs the dangling names to make the
+validator happy deletes the regression: what is under test is that the importer
+degrades in a controlled way on input like this rather than raising a bare `KeyError`
+out of the parser and abandoning the whole file. Castle does the same thing —
+for `12`–`14` it warns and skips the rest of the file, and for `15` it warns and
+converts the scene in full.
+
+`15` is the one that matches the corpus. Three blaxxun avatar files in the reference
+corpus carry `field SFNode welder USE Welder` inside a `Script` interface with no
+`DEF Welder` anywhere in the file, and that construct — not a bare `USE` in a children
+list — is what the importer used to die on. The fixture keeps a *resolvable* SFNode
+field (`USE Ticker`) next to the dangling one, so a recovery that quietly aliased the
+bad reference to some other node would be caught.
+
+`14` deserves its own note. A forward `USE` must **not** be bound once the `DEF` is
+later seen: reuse the file never described would be invented. One box arrives, not two.
+
+Two of these tests reach past the geometry counts on purpose.
+`test_unresolved_use_leaves_no_node_in_the_tree` walks the parsed tree and asserts no
+`NODE_REFERENCE` survives, because a live reference node with `reference = None` would
+be a poison node — `getRealNode()` hands back the reference node itself and every
+consumer downstream then reads the wrong thing.
+`test_unresolved_use_preserves_sibling_order_and_indices` compares how many token lines
+the reference consumed against the same file with the `DEF` restored, so the recovery
+cannot quietly shift the following sibling by a line.
+
+Warnings are asserted through a handler attached to the add-on's own logger
+(`captured_importer_warnings()`), not by scraping stdout, so nothing depends on terminal
+colouring or traceback formatting.
+
+X3D/XML already behaved this way: `x3dNode.parse()` catches an unresolvable `USE`,
+logs `Reference %s not found`, and removes the node from its parent. The classic-VRML
+path was simply missing the same handling, and now mirrors it.

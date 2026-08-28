@@ -25,6 +25,7 @@ Design notes
 
 import contextlib
 import gzip
+import logging
 import os
 import shutil
 import sys
@@ -135,6 +136,43 @@ def evaluate_version_predicate(code, version):
     app.version = version
     stub.app = app
     return bool(eval(code, {"blender_version": version, "bpy": stub}))
+
+
+@contextlib.contextmanager
+def captured_importer_warnings():
+    """Yield a list that collects the importer's WARNING+ messages.
+
+    The diagnostic that matters is the message text, so this attaches a
+    handler to the add-on's own logger rather than scraping stdout: nothing
+    here depends on terminal colouring, traceback formatting, or on the
+    logger's configured level surviving --factory-startup.
+    """
+    ext = load_extension()
+    logger = ext.import_x3d.logger
+
+    messages = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record):
+            if record.levelno >= logging.WARNING:
+                messages.append(record.getMessage())
+
+    handler = _Collect()
+    previous_level = logger.level
+    logger.addHandler(handler)
+    # A handler only ever sees records the logger itself lets through.
+    if previous_level > logging.WARNING or previous_level == logging.NOTSET:
+        logger.setLevel(logging.WARNING)
+    try:
+        yield messages
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+
+def unresolved_use_warnings(messages):
+    """Return only the warnings about an unresolvable USE reference."""
+    return [m for m in messages if "undefined DEF" in m]
 
 
 @contextlib.contextmanager
@@ -776,6 +814,293 @@ def test_self_test_sentinel():
     raise AssertionError("intentional failure proving the runner reports failures")
 
 
+
+# ---------------------------------------------------------------------------
+# Unresolved USE references.
+#
+# Fixtures 12-15 are INTENTIONALLY MALFORMED and are not standards-valid
+# regressions -- an independent VRML97 parser rejects every one of them (see
+# tests/README.md).  They exist because a USE naming a DEF that was never
+# declared used to raise a bare KeyError out of the parser and abandon the
+# whole file, and historical content contains exactly that.  What is asserted
+# here is controlled degradation: warn, drop the unresolvable reference, and
+# keep importing.  Fixtures 10 and 11 are the valid controls that must keep
+# resolving exactly as before.
+# ---------------------------------------------------------------------------
+
+
+def test_valid_use_reference_still_resolves():
+    """A DEF reused by name imports as two objects and warns about nothing."""
+    with captured_importer_warnings() as messages:
+        r = import_fixture("10_use_def_valid.wrl")
+
+    assert r["meshes"] == 2, "DEF/USE should give two meshes: %r" % (r,)
+    assert r["verts"] == 16, "expected 8 vertices per box: %r" % (r,)
+    assert r["polys"] == 12, "expected 6 faces per box: %r" % (r,)
+    assert not unresolved_use_warnings(messages), (
+        "a resolvable USE warned about being unresolved: %r" % (messages,))
+
+
+def test_valid_use_reference_binds_the_named_node():
+    """The reference resolves to the DEF'd node itself, not merely to a node.
+
+    Counting geometry alone cannot tell a correct binding from a lucky one, so
+    this checks the parser's reference identity directly.
+    """
+    ext = load_extension()
+    root, msg = ext.import_x3d.vrml_parse(
+        os.path.join(FIXTURES, "10_use_def_valid.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    references, defined = [], []
+
+    def walk(node):
+        if node.node_type == ext.import_x3d.NODE_REFERENCE:
+            references.append(node)
+        elif node.getDefName() == "ReusedBox":
+            defined.append(node)
+        for child in getattr(node, "children", []):
+            walk(child)
+
+    walk(root)
+    assert len(defined) == 1, "expected one DEF ReusedBox, got %d" % len(defined)
+    assert len(references) == 1, "expected one USE, got %d" % len(references)
+    assert references[0].reference is defined[0], (
+        "USE bound to %r rather than the DEF'd node"
+        % (references[0].reference,))
+
+
+def test_valid_use_of_transform_still_resolves():
+    """Reuse of a non-leaf node keeps carrying its children."""
+    with captured_importer_warnings() as messages:
+        r = import_fixture("11_use_def_transform.wrl")
+
+    assert r["meshes"] == 2, "expected the Transform's child twice: %r" % (r,)
+    assert r["verts"] == 16, "expected 8 vertices per box: %r" % (r,)
+    assert not unresolved_use_warnings(messages), (
+        "a resolvable USE warned about being unresolved: %r" % (messages,))
+
+
+def test_unresolved_use_does_not_raise_key_error():
+    """A USE naming a DEF that does not exist must not abandon the file."""
+    with captured_importer_warnings() as messages:
+        r = import_fixture("12_use_undefined_dangling.wrl")
+
+    assert r["meshes"] == 1, (
+        "the Box after the dangling USE should still import: %r" % (r,))
+    assert r["verts"] == 8, "expected the Box's 8 vertices: %r" % (r,)
+    assert r["polys"] == 6, "expected the Box's 6 faces: %r" % (r,)
+
+
+def test_unresolved_use_warns_with_the_missing_name():
+    """The skipped reference is reported, and names the key that was missing."""
+    with captured_importer_warnings() as messages:
+        import_fixture("12_use_undefined_dangling.wrl")
+
+    warned = unresolved_use_warnings(messages)
+    assert len(warned) == 1, (
+        "expected exactly one unresolved-USE warning, got %r" % (messages,))
+    assert "MissingThing" in warned[0], (
+        "the warning does not name the missing DEF: %r" % (warned[0],))
+
+
+def test_unresolved_use_contributes_no_geometry():
+    """The dropped reference must not smuggle in a stand-in node.
+
+    A recovery that resolved the reference to some other node would still
+    import cleanly, so this compares against the same file with the invalid
+    USE removed outright: the results have to be identical.
+    """
+    dangling = import_fixture("12_use_undefined_dangling.wrl")
+
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        with open(os.path.join(FIXTURES, "12_use_undefined_dangling.wrl"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        without = os.path.join(tmpdir, "without.wrl")
+        with open(without, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("    USE MissingThing\n", ""))
+        removed = import_path(without)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    assert dangling == removed, (
+        "skipping the invalid USE differs from deleting it: %r vs %r"
+        % (dangling, removed))
+
+
+def test_unresolved_use_leaves_no_node_in_the_tree():
+    """The parser tree must hold no half-built reference node.
+
+    ``reference = None`` on a live NODE_REFERENCE would be a poison node --
+    ``getRealNode()`` hands back the reference node itself and every consumer
+    downstream then reads the wrong thing.  The node is removed instead.
+    """
+    ext = load_extension()
+    root, msg = ext.import_x3d.vrml_parse(
+        os.path.join(FIXTURES, "12_use_undefined_dangling.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    dangling = []
+
+    def walk(node):
+        if node.node_type == ext.import_x3d.NODE_REFERENCE:
+            dangling.append(node)
+        for child in getattr(node, "children", []):
+            walk(child)
+
+    walk(root)
+    assert not dangling, (
+        "an unresolved reference node survived in the tree: %r" % (dangling,))
+    assert "MissingThing" not in root.getDefDict(), (
+        "the missing name was invented into the DEF namespace")
+
+
+def test_unresolved_use_preserves_sibling_order_and_indices():
+    """The node after a skipped USE parses where a resolved USE would leave it.
+
+    The reference consumes its token line either way, so recovery must return
+    the same ``new_i`` a successful lookup returns -- otherwise the following
+    sibling is read one line off.
+    """
+    ext = load_extension()
+
+    body = """#VRML V2.0 utf8
+Group {
+  children [
+%s    USE Thing
+    Shape {
+      geometry Box { size 2 2 2 }
+    }
+  ]
+}
+"""
+    definition = "    DEF Thing Shape { geometry Cone { } }\n"
+
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        spans = {}
+        for label, prefix in (("resolved", definition), ("dangling", "")):
+            path = os.path.join(tmpdir, label + ".wrl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(body % prefix)
+
+            seen = []
+            original = ext.import_x3d.vrmlNode.parse
+
+            def record(self, i, IS_PROTO_DATA=False, _original=original,
+                       _seen=seen):
+                new_i = _original(self, i, IS_PROTO_DATA)
+                _seen.append((self.node_type, i, new_i))
+                return new_i
+
+            ext.import_x3d.vrmlNode.parse = record
+            try:
+                root, msg = ext.import_x3d.vrml_parse(path)
+            finally:
+                ext.import_x3d.vrmlNode.parse = original
+            assert root is not None, "%s failed to parse: %s" % (label, msg)
+
+            reference = [s for s in seen
+                         if s[0] == ext.import_x3d.NODE_REFERENCE]
+            assert len(reference) == 1, (
+                "expected one reference in %s, got %r" % (label, reference))
+            spans[label] = reference[0][2] - reference[0][1]
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    assert spans["dangling"] == spans["resolved"], (
+        "a skipped USE consumed %d token lines but a resolved one consumed %d"
+        % (spans["dangling"], spans["resolved"]))
+
+
+def test_multiple_unresolved_uses_each_warn_and_recover():
+    """Recovery does not accumulate state across several bad references."""
+    with captured_importer_warnings() as messages:
+        r = import_fixture("13_use_undefined_multiple.wrl")
+
+    warned = unresolved_use_warnings(messages)
+    assert len(warned) == 2, (
+        "expected one warning per unresolved USE, got %r" % (messages,))
+    assert any("MissingOne" in m for m in warned), "MissingOne not reported"
+    assert any("MissingTwo" in m for m in warned), "MissingTwo not reported"
+    assert r["meshes"] == 2, (
+        "geometry between and after the bad references was lost: %r" % (r,))
+    assert r["verts"] == 16, "expected 8 vertices per box: %r" % (r,)
+
+
+def test_forward_use_reference_is_not_bound_retroactively():
+    """A USE before its DEF stays unresolved; the later DEF still imports.
+
+    VRML97 resolves a USE against names already established, so binding this
+    afterwards would invent reuse the file does not describe.  One box must
+    arrive, not two.
+    """
+    with captured_importer_warnings() as messages:
+        r = import_fixture("14_use_forward_reference.wrl")
+
+    warned = unresolved_use_warnings(messages)
+    assert len(warned) == 1, (
+        "expected the forward USE to be reported, got %r" % (messages,))
+    assert "LaterBox" in warned[0], "the warning does not name the DEF"
+    assert r["meshes"] == 1, (
+        "the forward reference was bound retroactively: %r" % (r,))
+    assert r["verts"] == 8, "expected only the DEF'd box: %r" % (r,)
+
+
+def test_unresolved_use_in_sfnode_field_recovers():
+    """The corpus mechanism: an SFNode field whose value is a dangling USE.
+
+    This is the shape the blaxxun avatar files fail on
+    (``field SFNode welder USE Welder``).  The enclosing Script must stay
+    parseable and the geometry after it must still arrive.
+    """
+    with captured_importer_warnings() as messages:
+        r = import_fixture("15_use_undefined_sfnode_field.wrl")
+
+    warned = unresolved_use_warnings(messages)
+    assert len(warned) == 1, (
+        "expected one unresolved-USE warning, got %r" % (messages,))
+    assert "NoSuchNode" in warned[0], "the warning does not name the DEF"
+    assert r["meshes"] == 1, (
+        "the Shape after the Script was lost: %r" % (r,))
+    assert r["verts"] == 8, "expected the Box's 8 vertices: %r" % (r,)
+
+
+def test_unresolved_sfnode_field_does_not_alias_another_node():
+    """The dropped SFNode value is absent, and its valid sibling still binds.
+
+    The Script declares two SFNode fields: one dangling, one resolvable.  If
+    recovery aliased the bad reference to some other node, or damaged the good
+    one, this is where it shows.
+    """
+    ext = load_extension()
+    root, msg = ext.import_x3d.vrml_parse(
+        os.path.join(FIXTURES, "15_use_undefined_sfnode_field.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    script = []
+    references = []
+
+    def walk(node):
+        if node.getSpec() == "Script":
+            script.append(node)
+        if node.node_type == ext.import_x3d.NODE_REFERENCE:
+            references.append(node)
+        for child in getattr(node, "children", []):
+            walk(child)
+
+    walk(root)
+    assert len(script) == 1, "expected one Script, got %d" % len(script)
+    assert len(references) == 1, (
+        "expected only the resolvable USE to survive, got %r" % (references,))
+    assert references[0].reference is not None, "the survivor lost its binding"
+    assert references[0].getSpec() == "TimeSensor", (
+        "USE Ticker resolved to %r rather than the TimeSensor"
+        % (references[0].getSpec(),))
+
+
 TESTS = [
     test_extension_registers,
     test_single_line_string,
@@ -802,6 +1127,18 @@ TESTS = [
     test_inline_url_all_candidates_missing_is_controlled,
     test_inline_single_url_is_unchanged,
     test_inline_url_resolves_relative_to_its_world,
+    test_valid_use_reference_still_resolves,
+    test_valid_use_reference_binds_the_named_node,
+    test_valid_use_of_transform_still_resolves,
+    test_unresolved_use_does_not_raise_key_error,
+    test_unresolved_use_warns_with_the_missing_name,
+    test_unresolved_use_contributes_no_geometry,
+    test_unresolved_use_leaves_no_node_in_the_tree,
+    test_unresolved_use_preserves_sibling_order_and_indices,
+    test_multiple_unresolved_uses_each_warn_and_recover,
+    test_forward_use_reference_is_not_bound_retroactively,
+    test_unresolved_use_in_sfnode_field_recovers,
+    test_unresolved_sfnode_field_does_not_alias_another_node,
 ]
 
 if SELF_TEST:

@@ -1,0 +1,15 @@
+#VRML V2.0 utf8
+# INTENTIONALLY MALFORMED -- not a standards-valid regression fixture.
+# 'USE MissingThing' names a DEF that is never declared anywhere in the file.
+# VRML97 requires a USE to name a DEF already established in the same
+# namespace, so an independent validator rejects this file (see tests/README).
+# It exists to prove the importer degrades in a controlled way: warn, drop the
+# unresolvable reference, and keep importing the geometry that follows.
+Group {
+  children [
+    USE MissingThing
+    Shape {
+      geometry Box { size 2 2 2 }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+#VRML V2.0 utf8
+# INTENTIONALLY MALFORMED -- see 12_use_undefined_dangling.wrl.
+# This reproduces the corpus mechanism directly: a Script interface declares
+# an SFNode field whose value is a USE naming a DEF that does not exist
+# ('field SFNode welder USE Welder' in the blaxxun avatar files).  Valid
+# geometry follows the Script so parser continuation is observable.
+Group {
+  children [
+    DEF Ticker TimeSensor { cycleInterval 4 }
+    DEF Driver Script {
+      eventIn SFBool idle
+      field SFNode missing USE NoSuchNode
+      field SFNode ticker USE Ticker
+      url "vrmlscript:
+function idle(v,t){ }
+"
+    }
+    Shape {
+      geometry Box { size 2 2 2 }
+    }
+  ]
+}
