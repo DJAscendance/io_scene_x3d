@@ -23,8 +23,12 @@ Design notes
   green.
 """
 
+import contextlib
+import gzip
 import os
+import shutil
 import sys
+import tempfile
 import traceback
 
 sys.dont_write_bytecode = True
@@ -58,6 +62,9 @@ def load_extension():
     sys.modules[name] = module
     spec.loader.exec_module(module)
     module.register()
+    # The operator imports ``import_x3d`` lazily, so tests that reach into the
+    # parser would otherwise depend on an earlier test having run an import.
+    importlib.import_module(name + ".import_x3d")
     return module
 
 
@@ -65,10 +72,10 @@ def reset_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def import_fixture(filename):
-    """Import a fixture and return a small summary of what arrived."""
+def import_path(path):
+    """Import an arbitrary file and return a small summary of what arrived."""
     reset_scene()
-    bpy.ops.import_scene.x3d(filepath=os.path.join(FIXTURES, filename))
+    bpy.ops.import_scene.x3d(filepath=path)
     meshes = [o for o in bpy.data.objects if o.type == "MESH"]
     return {
         "objects": len(bpy.data.objects),
@@ -76,6 +83,31 @@ def import_fixture(filename):
         "verts": sum(len(o.data.vertices) for o in meshes),
         "polys": sum(len(o.data.polygons) for o in meshes),
     }
+
+
+def import_fixture(filename):
+    """Import a fixture and return a small summary of what arrived."""
+    return import_path(os.path.join(FIXTURES, filename))
+
+
+@contextlib.contextmanager
+def gzipped_fixture(filename, suffix):
+    """Yield a gzip-compressed copy of a fixture, named with ``suffix``.
+
+    Compressed inputs are produced at run time rather than committed as binary
+    fixtures: the bytes stay reviewable as the plain fixture they came from,
+    and the compressed copy is guaranteed to hold exactly those bytes.
+    """
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        path = os.path.join(tmpdir, os.path.splitext(filename)[0] + suffix)
+        with open(os.path.join(FIXTURES, filename), "rb") as src:
+            payload = src.read()
+        with gzip.GzipFile(path, mode="wb", mtime=0) as dst:
+            dst.write(payload)
+        yield path
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -333,6 +365,93 @@ def test_x3d_smoke():
     assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
 
 
+def test_gzip_compressed_wrl_imports():
+    """A gzip stream named ``.wrl`` must import like its uncompressed source.
+
+    Historical VRML is routinely shipped gzip-compressed under a plain
+    ``.wrl`` name.  The importer used to pick its reader from the file
+    extension alone, so those files were read as text: the compressed bytes
+    survived ``surrogateescape`` decoding as a perfectly ordinary string, the
+    parser found no nodes in it, and the operator still returned
+    ``{'FINISHED'}`` with an empty scene -- a silent failure, not an error.
+
+    Compression is transport, so the two imports must agree on every geometry
+    count, not merely both be non-empty.  The plain result is asserted to
+    carry real geometry first, otherwise ``0 == 0`` would satisfy the
+    comparison.
+    """
+    plain = import_fixture("01_single_line_string.wrl")
+    assert plain["verts"] == 4 and plain["polys"] == 1, (
+        "control fixture did not import: %r" % (plain,))
+
+    with gzipped_fixture("01_single_line_string.wrl", ".wrl") as path:
+        assert path.lower().endswith(".wrl"), "test file lost its .wrl name"
+        with open(path, "rb") as handle:
+            assert handle.read(2) == b"\x1f\x8b", "test file is not gzipped"
+        compressed = import_path(path)
+
+    assert compressed == plain, (
+        "compressed transport changed the scene: plain %r vs gzipped %r"
+        % (plain, compressed))
+
+
+def test_gzip_compressed_x3dz_imports():
+    """``.x3dz`` is compressed X3D by contract and must keep working.
+
+    ``gzipOpen()`` is shared by the classic and XML parsers, so content
+    detection has to leave the one extension that already promises gzip
+    exactly as it was.
+    """
+    plain = import_fixture("05_smoke.x3d")
+    assert plain["verts"] == 4, "control fixture did not import: %r" % (plain,)
+
+    with gzipped_fixture("05_smoke.x3d", ".x3dz") as path:
+        compressed = import_path(path)
+
+    assert compressed == plain, (
+        "compressed .x3dz changed the scene: plain %r vs gzipped %r"
+        % (plain, compressed))
+
+
+def test_file_opener_detects_gzip_by_content():
+    """``gzipOpen()`` must decide from the bytes, and survive short files.
+
+    Sniffing a magic number means reading a fixed-size prefix that a small
+    file may not be able to supply, so empty and one-byte inputs are checked
+    alongside the compressed case.  They must come back as their own
+    (possibly empty) text, never as a failed read.
+    """
+    ext = load_extension()
+    ix = ext.import_x3d
+
+    source = os.path.join(FIXTURES, "01_single_line_string.wrl")
+    with open(source, "r", encoding="utf-8", errors="surrogateescape") as handle:
+        expected = handle.read()
+
+    with gzipped_fixture("01_single_line_string.wrl", ".wrl") as path:
+        got = ix.gzipOpen(path)
+    assert got == expected, (
+        "gzip content under a .wrl name was not decompressed; got %r..."
+        % (got[:40] if got else got,))
+
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        # A prefix read shorter than the magic number must not be mistaken for
+        # a match, and must not raise.
+        for label, payload in (("empty", b""),
+                               ("one byte", b"#"),
+                               ("two bytes", b"#V"),
+                               ("lone 0x1f", b"\x1f")):
+            probe = os.path.join(tmpdir, "short.wrl")
+            with open(probe, "wb") as handle:
+                handle.write(payload)
+            got = ix.gzipOpen(probe)
+            assert got == payload.decode("utf-8", "surrogateescape"), (
+                "%s file was not returned as plain text: %r" % (label, got))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def test_self_test_sentinel():
     """Always fails. Only registered under --self-test."""
     raise AssertionError("intentional failure proving the runner reports failures")
@@ -350,6 +469,9 @@ TESTS = [
     test_quote_count_semantics_preserved,
     test_mfstring_many_entries_fixture,
     test_x3d_smoke,
+    test_gzip_compressed_wrl_imports,
+    test_gzip_compressed_x3dz_imports,
+    test_file_opener_detects_gzip_by_content,
 ]
 
 if SELF_TEST:

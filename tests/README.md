@@ -101,3 +101,43 @@ arithmetic, the fixture pins the importer behaviour a user would actually hit.
 Prevalence, for honesty: the frozen 250-file sample corpus contained **no** file using
 this formatting, and the largest count seen there in one call was four. The bug is
 standards-valid and real, but was not common in that sample.
+
+## A note on the gzip transport tests
+
+Historical VRML is routinely stored gzip-compressed under an ordinary `.wrl` name.
+`gzipOpen()` used to choose its reader from the file extension alone, so those files
+were opened as text: the compressed bytes survived `surrogateescape` decoding as a
+perfectly ordinary Python string, the parser found no nodes in it, and the operator
+still returned `{'FINISHED'}` with an empty scene. It was a silent failure, not an
+error — which is why it went unnoticed.
+
+Three tests cover the fix:
+
+- `test_gzip_compressed_wrl_imports` is the end-to-end regression. It imports the
+  plain fixture, then a gzip-compressed copy still named `.wrl`, through
+  `bpy.ops.import_scene.x3d()` and requires **every** geometry count to match.
+  Comparing full summaries rather than asserting "non-zero" matters here: the plain
+  result is checked to carry real geometry first, otherwise `0 == 0` would satisfy it.
+- `test_gzip_compressed_x3dz_imports` is non-regression coverage for the one
+  extension that already promised gzip. It passes both before and after the change.
+- `test_file_opener_detects_gzip_by_content` pins the helper: content detection, plus
+  empty, one-byte and two-byte inputs, since sniffing a magic number means reading a
+  prefix a short file cannot supply.
+
+**Compressed inputs are generated at run time, never committed.** `gzipped_fixture()`
+compresses an existing plain fixture into a temporary directory that is removed
+afterwards. The bytes under test therefore stay reviewable as the plain fixture they
+came from, and no opaque binary enters the repository.
+
+`.x3dz` keeps its existing contract. The extension check is evaluated first and
+short-circuits, so a `.x3dz` file is never sniffed: plain text mislabelled `.x3dz`
+and corrupt `.x3dz` both still fail exactly as they did before. What changed is only
+that gzip content is now recognised under *other* names.
+
+Because `gzipOpen()` is shared by the classic and XML parsers, the capability widens
+slightly beyond `.wrl` — gzip content named `.x3d` or `.x3dv` now decompresses too.
+That is intended: compression is transport, and the previous `.x3d` behaviour was an
+uncontrolled `UnicodeEncodeError` escaping the operator. Corrupt gzip content now
+reaches the existing failure path, printing a traceback and returning `None`, which
+surfaces as the usual "Failed to open file" warning instead of silently parsing
+binary as VRML.

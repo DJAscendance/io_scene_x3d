@@ -1352,6 +1352,21 @@ class vrmlNode(object):
 
 
 
+GZIP_MAGIC = b'\x1f\x8b'
+
+
+def isGzipFile(path):
+    """Return True when the file's first bytes are the gzip magic number.
+
+    Compressed VRML is commonly distributed under an ordinary .wrl name, so
+    the extension cannot decide whether the content needs decompressing.
+    A file shorter than the magic number simply reads short and compares
+    unequal.
+    """
+    with open(path, 'rb') as file:
+        return file.read(len(GZIP_MAGIC)) == GZIP_MAGIC
+
+
 def gzipOpen(path):
     import gzip
 
@@ -1359,8 +1374,8 @@ def gzipOpen(path):
     file_ext = os.path.splitext(path)[1].lower()
 
     try:
-        if file_ext in ['.x3dz']:
-            # Handle .x3dz files
+        if file_ext in ['.x3dz'] or isGzipFile(path):
+            # Handle .x3dz files, and gzip content under any other name
             with gzip.open(path, 'rb') as file:
                 data = file.read()
             data = data.decode(encoding='utf-8', errors='surrogateescape')
