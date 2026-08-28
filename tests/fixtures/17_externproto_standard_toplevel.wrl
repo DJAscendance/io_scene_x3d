@@ -1,0 +1,17 @@
+#VRML V2.0 utf8
+# Conforming VRML97 control: EXTERNPROTO as a top-level protoStatement.
+#
+# This is the placement VRML97 actually permits, and it already worked before
+# the GLView compatibility change.  It is here as a non-regression control:
+# the vendor-dialect fixtures must not alter what this file imports.
+EXTERNPROTO Marker [
+  field SFColor markerColor
+]
+[ "16_externproto_library.wrl#Marker" ]
+
+Transform {
+  children [
+    Marker {
+    }
+  ]
+}

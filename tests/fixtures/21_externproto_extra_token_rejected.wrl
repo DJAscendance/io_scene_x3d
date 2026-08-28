@@ -1,0 +1,16 @@
+#VRML V2.0 utf8
+# INTENTIONALLY MALFORMED negative control - do not "fix" this file.
+#
+# An extra token between the field name and the keyword.  This is not the
+# GLView dialect, and the compatibility recognition must not stretch to cover
+# it: the declaration line has to be exactly "<fieldId> EXTERNPROTO <protoId>".
+# The importer's behaviour here has to be the same before and after the
+# compatibility change.
+Group {
+	children junk EXTERNPROTO Marker[
+		field SFColor markerColor
+		]
+	[ "16_externproto_library.wrl#Marker" ]
+	Marker {
+	}
+}

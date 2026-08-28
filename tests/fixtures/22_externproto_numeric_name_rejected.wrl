@@ -1,0 +1,15 @@
+#VRML V2.0 utf8
+# INTENTIONALLY MALFORMED negative control - do not "fix" this file.
+#
+# "3Marker" cannot be a VRML97 nodeTypeId, so this is not the GLView dialect
+# either, however much it looks like it.  Recognition checks that both the
+# field name and the proto name are bare identifiers, and this file proves the
+# proto-name half of that check is load-bearing.
+Group {
+	children EXTERNPROTO 3Marker[
+		field SFColor markerColor
+		]
+	[ "16_externproto_library.wrl#Marker" ]
+	Marker {
+	}
+}

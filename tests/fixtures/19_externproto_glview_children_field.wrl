@@ -1,0 +1,29 @@
+#VRML V2.0 utf8
+# INTENTIONALLY NON-CONFORMANT HISTORICAL DIALECT - do not "correct" this file.
+#
+# GLView 3.20 (the build blaxxun shipped) wrote the EXTERNPROTO for an
+# extension node inline at its first use, with the name of the field it fills
+# in left on the front of the declaration:
+#
+#       children EXTERNPROTO BspTree [ ...interface... ] [ ...url... ]
+#       BspTree { ... }
+#
+# VRML97 does not allow a protoStatement in a field value position, so a
+# conforming parser rejects this.  The importer accepts it anyway because the
+# form is common in surviving blaxxun-era content; see tests/README.md.
+#
+# This file is the exact shape above with the tabs and the bracket hugging the
+# proto name that GLView emitted.  Reflowing it stops it being a regression:
+# the defect was in which line is_nodeline() resumed on, so the interface "["
+# has to stay on its own line after the declaration.
+#
+# 17_externproto_standard_toplevel.wrl expresses the same construct in
+# conforming VRML97 and must import identically.
+Group {
+	children EXTERNPROTO Marker[
+		field SFColor markerColor
+		]
+	[ "16_externproto_library.wrl#Marker" ]
+	Marker {
+	}
+}

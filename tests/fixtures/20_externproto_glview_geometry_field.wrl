@@ -1,0 +1,31 @@
+#VRML V2.0 utf8
+# INTENTIONALLY NON-CONFORMANT HISTORICAL DIALECT - do not "correct" this file.
+#
+# The same GLView dialect as 19, but in an SFNode field rather than an MFNode
+# one.  GLView 4.3 wrote its NURBS extension nodes this way:
+#
+#       geometry EXTERNPROTO TrimmedSurface [ ... ] [ ... ]
+#       TrimmedSurface { ... }
+#
+# Covering both an MFNode ("children") and an SFNode ("geometry") prefix
+# matters because the two reach the proto branch through the same
+# is_nodeline() path but land in different field positions afterwards.
+#
+# This file imports no geometry, and that is the correct result: the importer
+# does not resolve a PROTO instance sitting in a Shape's "geometry" field even
+# when the file is written in conforming VRML97 - the conforming control for
+# this case produces no mesh either.  The regression being guarded here is
+# that parsing completes instead of raising, not that a mesh appears.
+Shape {
+	appearance Appearance {
+		material Material {
+			diffuseColor 0 1 0
+		}
+	}
+	geometry EXTERNPROTO Panel[
+		exposedField SFInt32 tessellation
+		]
+	[ "16_externproto_library.wrl#Panel" ]
+	Panel {
+	}
+}

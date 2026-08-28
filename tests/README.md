@@ -52,6 +52,13 @@ third-party or archive content is committed here.
 | `13_use_undefined_multiple.wrl` | **Malformed on purpose**: two separate unresolvable `USE` references with valid geometry between and after them |
 | `14_use_forward_reference.wrl` | **Malformed on purpose**: a `USE` that precedes its own `DEF` |
 | `15_use_undefined_sfnode_field.wrl` | **Malformed on purpose**: a `Script` whose `SFNode` field value is a dangling `USE`, beside a resolvable one — the corpus mechanism |
+| `16_externproto_library.wrl` | PROTO library the `EXTERNPROTO` fixtures point at: `Marker` (a whole `Shape`) and `Panel` (a bare geometry node), both five points and one face |
+| `17_externproto_standard_toplevel.wrl` | Control: `EXTERNPROTO` as a top-level protoStatement — the conforming placement |
+| `18_externproto_standard_in_proto_body.wrl` | Control: `EXTERNPROTO` as a protoStatement inside a `PROTO` body — the other conforming placement |
+| `19_externproto_glview_children_field.wrl` | **Non-conformant historical dialect on purpose**: GLView's `children EXTERNPROTO Marker [...]` written in an MFNode field position |
+| `20_externproto_glview_geometry_field.wrl` | **Non-conformant historical dialect on purpose**: the same form in an SFNode field, `geometry EXTERNPROTO Panel [...]` |
+| `21_externproto_extra_token_rejected.wrl` | **Malformed on purpose**: an extra token between the field name and the keyword — must stay rejected |
+| `22_externproto_numeric_name_rejected.wrl` | **Malformed on purpose**: `3Marker` is not a valid nodeTypeId — must stay rejected |
 
 ## A note on the unterminated fixture
 
@@ -298,3 +305,105 @@ colouring or traceback formatting.
 X3D/XML already behaved this way: `x3dNode.parse()` catches an unresolvable `USE`,
 logs `Reference %s not found`, and removes the node from its parent. The classic-VRML
 path was simply missing the same handling, and now mirrors it.
+
+
+## The GLView `EXTERNPROTO` fixtures (`16`–`22`)
+
+These cover a **historical vendor dialect**, not a VRML97 conformance gap, and the
+distinction is the whole point of the group. Read this before touching any of them.
+
+### What the dialect is
+
+GLView 3.20 — the build blaxxun shipped with its developer material — and GLView 4.3
+wrote the `EXTERNPROTO` for an extension node *inline at its first use*, leaving the
+name of the field being filled in on the front of the declaration:
+
+```
+children EXTERNPROTO BspTree [
+    exposedField SFRotation plane
+    exposedField SFNode front
+    exposedField SFNode overlap
+    exposedField SFNode back
+    ]
+["urn:inet:blaxxun.com:node:BspTree","http://www.blaxxun.com/vrml/protos/nodes.wrl#BspTree","nodes.wrl#BspTree"]
+BspTree {
+    plane 0 1 6.33266e-011 -1.057
+    ...
+}
+```
+
+The field prefix is a real field assignment: the node that follows the url list *is*
+the value of that field. The declaration is simply emitted at the point of use instead
+of being hoisted to the top of the file.
+
+**This is not valid VRML97.** A `protoStatement` may appear in `vrmlScene` and in a
+`protoBody`; it may not stand in a field value position. Both conforming placements
+already worked and are kept as controls in `17` and `18`.
+
+### Castle's verdict
+
+`castle-model-converter` accepts the two controls with no output at all, and rejects
+every one of the other four:
+
+| Fixture | `castle-model-converter` |
+|---|---|
+| `17_externproto_standard_toplevel.wrl` | accepted, silently |
+| `18_externproto_standard_in_proto_body.wrl` | accepted, silently |
+| `19_externproto_glview_children_field.wrl` | rejected — *Invalid X3D node content … inside "Group": got identifier (unquoted in X3D file) "Marker"* |
+| `20_externproto_glview_geometry_field.wrl` | rejected — *Expected node type or DEF or USE, got keyword "EXTERNPROTO"* |
+| `21_externproto_extra_token_rejected.wrl` | rejected — *Expected "{", got keyword "EXTERNPROTO"* |
+| `22_externproto_numeric_name_rejected.wrl` | rejected — *Expected name, got integer 3* |
+
+Those rejections are **expected results, not defects to fix.** They are also how the
+fixtures are known to be faithful: Castle gives the real `map07.bsp.wrl` the same
+diagnostic it gives `19`, and the real `trimmednurbs.wrl` the same one it gives `20`.
+
+Do not repair these files to make the validator happy. A reader who hoists the
+`EXTERNPROTO` in `19` to the top of the file has deleted the regression.
+
+### Why the layout is load-bearing
+
+`19` and `20` keep GLView's tabs and its `[` hugging the proto name, because the defect
+was in *which line the parser resumed on*. `vrmlFormat()` normalises
+
+```
+children EXTERNPROTO Marker[
+```
+
+into two lines, `children EXTERNPROTO Marker` followed by `[`. `is_nodeline()` did not
+see its dedicated `EXTERNPROTO` case, because the normalised line begins with
+`children`; it fell through to the generic `var [` rule, which returns the line *after*
+the bracket. Meanwhile `getExternprotoName()` finds the keyword by membership rather
+than by position, so `__parse()` still took the proto branch — with an index one line
+too far — and died on `raise ValueError` ("Failed to parse new node"). Reflow the
+bracket onto its own line in the fixture and that whole sequence stops happening.
+
+### What is actually recognised
+
+`is_vendor_field_externproto()` accepts a declaration line only when it splits into
+**exactly three tokens**, the middle one is `EXTERNPROTO`, and the outer two are bare
+identifiers; `is_nodeline()` additionally requires the interface `[` on the next line.
+Recognition then does one thing: it returns the index a bare `EXTERNPROTO` would have
+returned, so the interface is read from its opening bracket.
+
+It does not widen what counts as an `EXTERNPROTO`. Every line the change affects
+already reached the proto branch and already raised, so nothing that previously
+imported can behave differently.
+
+`21` and `22` are the boundary. They must keep failing exactly as they did before, and
+`test_vendor_recognition_predicate_is_narrow` exercises the predicate directly over the
+shapes either side of the dialect.
+
+### Why `20` imports nothing
+
+`20` asserts zero meshes, and that is correct. The importer does not resolve a `PROTO`
+instance sitting in a `Shape`'s `geometry` field even when the file is written in
+conforming VRML97 — the conforming equivalent produces no mesh either. What `20`
+guards is that the file parses to completion instead of raising. The same limitation is
+why the historical GLView 4.3 NURBS samples parse but produce no geometry; that is a
+separate, pre-existing gap and deliberately not addressed here.
+
+`test_glview_children_externproto_matches_the_conforming_form` is the strongest of the
+group: `17` and `19` express the same construct, so it asserts they import *identically*
+— object, mesh, vertex and polygon counts alike. A change that made the vendor path
+skip tokens rather than read them would show up there rather than as a crash.

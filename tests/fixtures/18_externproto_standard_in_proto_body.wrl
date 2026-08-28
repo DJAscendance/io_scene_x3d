@@ -1,0 +1,23 @@
+#VRML V2.0 utf8
+# Conforming VRML97 control: EXTERNPROTO as a protoStatement inside a PROTO
+# body.  VRML97 allows protoStatements in a protoBody as well as at the top
+# level, and this placement also already worked.  Second non-regression
+# control for the GLView compatibility change.
+PROTO Wrapper [
+]
+{
+  EXTERNPROTO Marker [
+    field SFColor markerColor
+  ]
+  [ "16_externproto_library.wrl#Marker" ]
+
+  Group {
+    children [
+      Marker {
+      }
+    ]
+  }
+}
+
+Wrapper {
+}

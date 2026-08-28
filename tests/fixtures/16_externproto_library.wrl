@@ -1,0 +1,53 @@
+#VRML V2.0 utf8
+# PROTO library targeted by the EXTERNPROTO fixtures 17-20.
+#
+# Marker is a whole Shape, so it can stand in a "children" field.  Panel is a
+# bare geometry node, so it can stand in a Shape's "geometry" field.  Both
+# carry the same five points and one face: the vertex count is what the
+# regression tests match on, so it identifies this file unambiguously.
+PROTO Marker [
+  field SFColor markerColor 1 0 0
+]
+{
+  Shape {
+    appearance Appearance {
+      material Material {
+        diffuseColor IS markerColor
+      }
+    }
+    geometry IndexedFaceSet {
+      coord Coordinate {
+        point [
+          0 0 0,
+          3 0 0,
+          3 1 0,
+          0 1 0,
+          0 0 1
+        ]
+      }
+      coordIndex [
+        0, 1, 2, 3, -1
+      ]
+    }
+  }
+}
+
+PROTO Panel [
+  exposedField SFInt32 tessellation 0
+]
+{
+  IndexedFaceSet {
+    coord Coordinate {
+      point [
+        0 0 0,
+        3 0 0,
+        3 1 0,
+        0 1 0,
+        0 0 1
+      ]
+    }
+    coordIndex [
+      0, 1, 2, 3, -1
+    ]
+  }
+}

@@ -355,6 +355,36 @@ def getNodePreText(i, words):
     return 0, -1
 
 
+def is_vendor_field_externproto(words):
+    """Is this an EXTERNPROTO declaration written in a field value position?
+
+    GLView (3.20, shipped by blaxxun, and 4.3) emitted the EXTERNPROTO for an
+    extension node lazily, immediately before the node that uses it, keeping the
+    name of the field being filled in on the front of the declaration.  Every
+    field-prefixed EXTERNPROTO found in surviving content has exactly this
+    shape::
+
+        <fieldId> EXTERNPROTO <protoId>
+
+    Recognition stays deliberately tight -- exactly three tokens, the keyword in
+    the middle, plain identifiers either side -- so that no other placement of
+    the keyword, and nothing with extra tokens around it, is treated as this
+    dialect.  The caller additionally requires the interface '[' to open on the
+    following line.
+    """
+    if len(words) != 3 or words[1] != 'EXTERNPROTO':
+        return False
+    return all(is_vrml_identifier(w) for w in (words[0], words[2]))
+
+
+def is_vrml_identifier(word):
+    """A bare VRML97 nodeNameId/fieldId: no quotes, digits leading, or syntax."""
+    return bool(vrml_identifier_pattern.match(word))
+
+
+vrml_identifier_pattern = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
 def is_nodeline(i, words):
 
     if not lines[i][0].isalpha():
@@ -376,6 +406,22 @@ def is_nodeline(i, words):
     if lines[i + 1] == '[':
         if vrml_count_quote(lines[i]) % 2 == 0:
             words[:] = vrml_split(lines[i])
+            if is_vendor_field_externproto(words):
+                # GLView wrote the EXTERNPROTO declaration for an extension node
+                # inline at its first use, prefixed by the field it fills in:
+                #
+                #   children EXTERNPROTO BspTree [ ...interface... ] [ ...url... ]
+                #   BspTree { ... }
+                #
+                # That is not valid VRML97 -- a protoStatement may not stand in a
+                # field value position -- but __parse() already routes this line
+                # into the EXTERNPROTO branch, because getExternprotoName() looks
+                # the keyword up by membership rather than by position.  Only the
+                # resume index disagrees: the branch below hands back the line
+                # after the interface '[', while the proto parser expects to be
+                # given the '[' itself.  Return the same index a bare EXTERNPROTO
+                # would, so the interface is read from its opening bracket.
+                return NODE_ARRAY, i + 1
             return NODE_ARRAY, i + 2
 
     node_type, new_i = getNodePreText(i, words)

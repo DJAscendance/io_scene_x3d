@@ -1101,6 +1101,211 @@ def test_unresolved_sfnode_field_does_not_alias_another_node():
         % (references[0].getSpec(),))
 
 
+
+# ---------------------------------------------------------------------------
+# GLView field-prefixed EXTERNPROTO compatibility.
+#
+# GLView 3.20 (the build blaxxun shipped) and GLView 4.3 wrote the EXTERNPROTO
+# for an extension node inline at its first use, keeping the name of the field
+# it fills in on the front of the declaration::
+#
+#       children EXTERNPROTO BspTree [ ...interface... ] [ ...url... ]
+#       BspTree { ... }
+#
+# That is not valid VRML97 -- a protoStatement may not stand in a field value
+# position, and an independent conforming parser rejects it.  The importer
+# recognises it anyway, because the form is common in surviving blaxxun-era
+# content and every one of those files otherwise aborts outright.
+#
+# The tests below hold three separate lines: the conforming placements must not
+# change, the vendor form must reach the same parser state a conforming
+# declaration does, and syntax that only resembles the vendor form must stay
+# rejected.
+# ---------------------------------------------------------------------------
+
+
+def externproto_interface_index(fixture):
+    """Return the line ``is_nodeline()`` resumes on for the EXTERNPROTO in ``fixture``.
+
+    The defect was never in the final exception; it was that ``is_nodeline()``
+    handed back the line *after* the interface bracket while the proto parser
+    expected the bracket itself.  This reproduces that decision directly, so a
+    regression shows up as a wrong index rather than only as a crash.
+    """
+    ext = load_extension()
+    ix = ext.import_x3d
+
+    data = ix.gzipOpen(os.path.join(FIXTURES, fixture))
+    formatted = ix.vrmlFormat(data)
+
+    saved = ix.lines[:]
+    ix.lines[:] = formatted
+    try:
+        for i, line in enumerate(formatted):
+            if "EXTERNPROTO" in line:
+                words = []
+                node_type, new_i = ix.is_nodeline(i, words)
+                return {
+                    "words": words,
+                    "node_type": node_type,
+                    "new_i": new_i,
+                    "resume_line": formatted[new_i] if 0 <= new_i < len(formatted) else None,
+                }
+    finally:
+        ix.lines[:] = saved
+
+    raise AssertionError("no EXTERNPROTO line found in %s" % fixture)
+
+
+def test_standard_toplevel_externproto_still_imports():
+    """The conforming top-level placement is untouched by the vendor support."""
+    r = import_fixture("17_externproto_standard_toplevel.wrl")
+    assert r["meshes"] == 1, "expected the proto's one Shape: %r" % (r,)
+    assert r["verts"] == 5, "expected the library proto's 5 points: %r" % (r,)
+    assert r["polys"] == 1, "expected the library proto's one face: %r" % (r,)
+
+
+def test_standard_externproto_in_proto_body_still_imports():
+    """The other conforming placement -- inside a PROTO body -- is untouched too."""
+    r = import_fixture("18_externproto_standard_in_proto_body.wrl")
+    assert r["meshes"] == 1, "expected the proto's one Shape: %r" % (r,)
+    assert r["verts"] == 5, "expected the library proto's 5 points: %r" % (r,)
+
+
+def test_standard_externproto_resumes_on_its_interface_bracket():
+    """Pin the invariant the vendor form has to match: resume on the '['."""
+    state = externproto_interface_index("17_externproto_standard_toplevel.wrl")
+    assert state["words"] == ["EXTERNPROTO", "Marker"], (
+        "unexpected split of a conforming declaration: %r" % (state,))
+    assert state["resume_line"] == "[", (
+        "a conforming EXTERNPROTO no longer resumes on its interface bracket: %r"
+        % (state,))
+
+
+def test_glview_children_externproto_does_not_raise():
+    """The historical MFNode form parses instead of aborting the whole file.
+
+    Before this was recognised the file died with a bare ValueError out of
+    __parse(), taking every other node in it along.
+    """
+    r = import_fixture("19_externproto_glview_children_field.wrl")
+    assert r["meshes"] == 1, "expected the proto's one Shape: %r" % (r,)
+
+
+def test_glview_children_externproto_matches_the_conforming_form():
+    """The vendor form and its conforming equivalent import identically.
+
+    This is the real claim being made: the dialect is being *understood*, not
+    merely stepped over.  17 and 19 express the same construct, so anything
+    that made the vendor path skip tokens rather than read them would show up
+    as a difference here.
+    """
+    conforming = import_fixture("17_externproto_standard_toplevel.wrl")
+    vendor = import_fixture("19_externproto_glview_children_field.wrl")
+    assert vendor == conforming, (
+        "vendor form imported differently from the conforming form: %r != %r"
+        % (vendor, conforming))
+
+
+def test_glview_externproto_resumes_on_its_interface_bracket():
+    """The vendor form reaches the same parser state a conforming one does."""
+    state = externproto_interface_index("19_externproto_glview_children_field.wrl")
+    assert state["words"] == ["children", "EXTERNPROTO", "Marker"], (
+        "unexpected split of a vendor declaration: %r" % (state,))
+    assert state["resume_line"] == "[", (
+        "the vendor form no longer resumes on its interface bracket: %r" % (state,))
+
+
+def test_glview_externproto_keeps_the_field_prefix_in_the_node_id():
+    """The field name is preserved rather than discarded during recognition.
+
+    Recognition only corrects the resume index; it must not rewrite the line,
+    because the prefix is what tells anything downstream which field the
+    following instance belongs to.
+    """
+    ext = load_extension()
+    root, msg = ext.import_x3d.vrml_parse(
+        os.path.join(FIXTURES, "19_externproto_glview_children_field.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    found = []
+
+    def walk(node):
+        if node.getExternprotoName() == "Marker":
+            found.append(node)
+        for child in getattr(node, "children", []):
+            walk(child)
+
+    walk(root)
+    assert found, "no EXTERNPROTO node for Marker in the parsed tree"
+    assert found[0].id[0] == "children", (
+        "the field prefix was lost from the node id: %r" % (found[0].id,))
+
+
+def test_glview_geometry_externproto_does_not_raise():
+    """The SFNode form parses too, and lands where the conforming form lands.
+
+    No mesh arrives from either, because the importer does not resolve a PROTO
+    instance sitting in a Shape's ``geometry`` field even in conforming VRML97.
+    That limitation is out of scope here; what is being guarded is that the
+    file parses to completion rather than raising.
+    """
+    r = import_fixture("20_externproto_glview_geometry_field.wrl")
+    assert r["meshes"] == 0, (
+        "unexpected geometry -- the conforming equivalent produces none: %r" % (r,))
+
+
+def test_extra_token_before_externproto_is_still_rejected():
+    """An extra token between field and keyword is not the vendor dialect."""
+    try:
+        import_fixture("21_externproto_extra_token_rejected.wrl")
+    except Exception:
+        return
+    raise AssertionError(
+        "a four-token EXTERNPROTO line was accepted; recognition has widened "
+        "beyond '<fieldId> EXTERNPROTO <protoId>'")
+
+
+def test_non_identifier_proto_name_is_still_rejected():
+    """The proto name has to be a bare identifier for the form to be recognised."""
+    try:
+        import_fixture("22_externproto_numeric_name_rejected.wrl")
+    except Exception:
+        return
+    raise AssertionError(
+        "'3Marker' was accepted as a proto name; the identifier check is not "
+        "doing its job")
+
+
+def test_vendor_recognition_predicate_is_narrow():
+    """Exercise the predicate itself over the shapes around the dialect.
+
+    The importer sees these lines through ``is_nodeline()``, which also
+    requires the interface bracket on the next line.  Checking the predicate
+    directly keeps the boundary explicit and cheap to re-read.
+    """
+    ext = load_extension()
+    accept = ext.import_x3d.is_vendor_field_externproto
+
+    assert accept(["children", "EXTERNPROTO", "BspTree"])
+    assert accept(["geometry", "EXTERNPROTO", "TrimmedSurface"])
+    assert accept(["surface", "EXTERNPROTO", "NurbsSurface"])
+    assert accept(["trimmingContour", "EXTERNPROTO", "Contour2D"])
+
+    for words in (
+            ["EXTERNPROTO", "BspTree"],
+            ["children", "junk", "EXTERNPROTO", "BspTree"],
+            ["children", "EXTERNPROTO"],
+            ["children", "EXTERNPROTO", "3BspTree"],
+            ["children", "EXTERNPROTO", '"BspTree"'],
+            ['"children"', "EXTERNPROTO", "BspTree"],
+            ["children", "PROTO", "BspTree"],
+            ["EXTERNPROTO", "BspTree", "children"],
+    ):
+        assert not accept(words), (
+            "recognition is too wide: it accepted %r" % (words,))
+
+
 TESTS = [
     test_extension_registers,
     test_single_line_string,
@@ -1139,6 +1344,17 @@ TESTS = [
     test_forward_use_reference_is_not_bound_retroactively,
     test_unresolved_use_in_sfnode_field_recovers,
     test_unresolved_sfnode_field_does_not_alias_another_node,
+    test_standard_toplevel_externproto_still_imports,
+    test_standard_externproto_in_proto_body_still_imports,
+    test_standard_externproto_resumes_on_its_interface_bracket,
+    test_glview_children_externproto_does_not_raise,
+    test_glview_children_externproto_matches_the_conforming_form,
+    test_glview_externproto_resumes_on_its_interface_bracket,
+    test_glview_externproto_keeps_the_field_prefix_in_the_node_id,
+    test_glview_geometry_externproto_does_not_raise,
+    test_extra_token_before_externproto_is_still_rejected,
+    test_non_identifier_proto_name_is_still_rejected,
+    test_vendor_recognition_predicate_is_narrow,
 ]
 
 if SELF_TEST:
