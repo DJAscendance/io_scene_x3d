@@ -157,6 +157,53 @@ def gzipped_fixture(filename, suffix):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+# Two inlinable children that differ only in how many vertices they carry, so
+# a test can tell which candidate a run actually loaded rather than only that
+# something arrived.
+INLINE_SQUARE = """#VRML V2.0 utf8
+Shape {
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}
+"""
+
+INLINE_TRIANGLE = """#VRML V2.0 utf8
+Shape {
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, -1 ]
+  }
+}
+"""
+
+
+@contextlib.contextmanager
+def inline_world(url_field, children):
+    """Yield a world whose ``Inline`` url field is the literal ``url_field``.
+
+    ``children`` maps a path relative to that world to the text written there,
+    so a candidate can be placed beside the world, tucked in a subdirectory,
+    or simply left out to make it dead.  Everything lives in a temporary
+    directory: the candidate lists are what is under test, and committing a
+    fixture per permutation would say less than the field it is built from.
+    """
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        for relative, content in children.items():
+            path = os.path.join(tmpdir, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        world = os.path.join(tmpdir, "world.wrl")
+        with open(world, "w", encoding="utf-8") as handle:
+            handle.write("#VRML V2.0 utf8\nInline {\n  url %s\n}\n" % url_field)
+        yield world
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # --------------------------------------------------------------------------
 # Test cases.  Each raises AssertionError (or any exception) to fail.
 # --------------------------------------------------------------------------
@@ -636,6 +683,94 @@ def test_animation_route_preserves_key_values():
             "present but not being evaluated" % (frame, got, want))
 
 
+def test_inline_url_candidate_list_imports():
+    """An ``Inline`` whose url lists candidates must load the one that exists.
+
+    A VRML97 Inline url is an MFString: an ordered list of places to look for
+    one resource.  The parser wrapped that whole list as a single candidate,
+    so a list object reached ``bpy.path.resolve_ncase()`` and
+    ``os.path.exists()`` raised ``TypeError: stat: path should be string,
+    bytes, os.PathLike or integer, not list`` while the file was still being
+    parsed.  Nothing downstream ran, and because the failure was in the
+    wrapping rather than the length, single-entry urls failed too: no Inline
+    could be read at all.
+
+    The fixture's first candidate deliberately does not exist, so a fix that
+    blindly took the first entry would still fail here.
+    """
+    r = import_fixture("09_inline_url_candidates.wrl")
+    assert r["verts"] == 4 and r["polys"] == 1, (
+        "the inlined child did not arrive: %r" % (r,))
+
+
+def test_inline_url_first_valid_candidate_wins():
+    """Candidates are ordered: the first that loads is the one used.
+
+    Both files exist here, so loading the second -- or both, which would give
+    7 vertices -- would mean the list is being treated as a set of things to
+    merge rather than as fallbacks for one resource.
+    """
+    with inline_world('[ "first.wrl" "second.wrl" ]',
+                      {"first.wrl": INLINE_TRIANGLE,
+                       "second.wrl": INLINE_SQUARE}) as world:
+        r = import_path(world)
+    assert r["verts"] == 3, (
+        "expected the first candidate's 3 vertices, got %r" % (r,))
+
+
+def test_inline_url_falls_back_to_later_candidate():
+    """A dead first candidate must not stop the later ones being tried."""
+    with inline_world('[ "absent.wrl" "second.wrl" ]',
+                      {"second.wrl": INLINE_SQUARE}) as world:
+        r = import_path(world)
+    assert r["verts"] == 4, (
+        "the surviving candidate was not reached: %r" % (r,))
+
+
+def test_inline_url_all_candidates_missing_is_controlled():
+    """Every candidate missing is a warning and an empty result, not a crash.
+
+    This is the pre-existing behaviour for an unresolvable Inline and the
+    reason the defect stayed hidden: the importer is expected to carry on.
+    """
+    with inline_world('[ "absent-one.wrl" "absent-two.wrl" ]', {}) as world:
+        r = import_path(world)
+    assert r["meshes"] == 0, "nothing should have been inlined: %r" % (r,)
+
+
+def test_inline_single_url_is_unchanged():
+    """One candidate behaves the same written bare or as a one-entry list."""
+    with inline_world('"only.wrl"', {"only.wrl": INLINE_SQUARE}) as world:
+        bare = import_path(world)
+    with inline_world('[ "only.wrl" ]', {"only.wrl": INLINE_SQUARE}) as world:
+        listed = import_path(world)
+
+    assert bare["verts"] == 4, "bare url did not inline: %r" % (bare,)
+    assert listed == bare, (
+        "a one-entry list differs from the bare spelling: %r vs %r"
+        % (listed, bare))
+
+
+def test_inline_url_resolves_relative_to_its_world():
+    """Relative candidates resolve against the world, not the process CWD.
+
+    VRML asset urls are relative to the file that names them.  The import runs
+    from an unrelated working directory so a resolver that leaned on the CWD
+    would find nothing.
+    """
+    with inline_world('[ "parts/child.wrl" ]',
+                      {"parts/child.wrl": INLINE_SQUARE}) as world:
+        cwd = os.getcwd()
+        os.chdir(tempfile.gettempdir())
+        try:
+            r = import_path(world)
+        finally:
+            os.chdir(cwd)
+    assert r["verts"] == 4, (
+        "a subdirectory candidate was not resolved against its world: %r"
+        % (r,))
+
+
 def test_self_test_sentinel():
     """Always fails. Only registered under --self-test."""
     raise AssertionError("intentional failure proving the runner reports failures")
@@ -661,6 +796,12 @@ TESTS = [
     test_version_predicate_matches_running_blender,
     test_animation_route_imports_curves,
     test_animation_route_preserves_key_values,
+    test_inline_url_candidate_list_imports,
+    test_inline_url_first_valid_candidate_wins,
+    test_inline_url_falls_back_to_later_candidate,
+    test_inline_url_all_candidates_missing_is_controlled,
+    test_inline_single_url_is_unchanged,
+    test_inline_url_resolves_relative_to_its_world,
 ]
 
 if SELF_TEST:

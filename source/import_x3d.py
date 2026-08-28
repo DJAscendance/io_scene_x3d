@@ -1065,11 +1065,17 @@ class vrmlNode(object):
 
         url_ls = []
 
-        if self.node_type == NODE_NORMAL and self.getSpec() == 'Inline':
+        is_inline = self.node_type == NODE_NORMAL and self.getSpec() == 'Inline'
+
+        if is_inline:
             ancestry = []  # Warning! - PROTO's using this wont work at all.
             url = self.getFieldAsMFStringArray('url', None, ancestry)
-            if url:
-                url_ls = [(url, None)]
+            # An Inline url is an MFString: an ordered list of candidate
+            # locations for one resource rather than a single path.  Keeping
+            # the whole list as one entry handed a list to the path helpers
+            # below, where os.path.exists() raises TypeError before any
+            # candidate is read, so no Inline could be loaded at all.
+            url_ls = [(url_item, None) for url_item in url]
             del ancestry
 
         elif self.getExternprotoName():
@@ -1162,6 +1168,12 @@ class vrmlNode(object):
 
                             # Watch it! - restore lines
                             lines[:] = lines_old
+
+                            # The candidates name one resource, so stop at the
+                            # first that loaded.  EXTERNPROTO entries are
+                            # independent references and are all still visited.
+                            if is_inline:
+                                break
 
         return new_i
 

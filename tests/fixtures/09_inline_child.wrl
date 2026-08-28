@@ -1,0 +1,26 @@
+#VRML V2.0 utf8
+# Inlined child world for 09_inline_url_candidates.wrl.
+#
+# One unit square, four vertices, one face.  The vertex count is what the
+# regression test matches on, so it identifies this file unambiguously when a
+# candidate list has to pick between several children.
+Shape {
+  appearance Appearance {
+    material Material {
+      diffuseColor 1 0 0
+    }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate {
+      point [
+        0 0 0,
+        1 0 0,
+        1 1 0,
+        0 1 0
+      ]
+    }
+    coordIndex [
+      0, 1, 2, 3, -1
+    ]
+  }
+}

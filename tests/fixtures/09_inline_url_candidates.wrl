@@ -1,0 +1,17 @@
+#VRML V2.0 utf8
+# Inline with an MFString url holding several candidate locations.
+#
+# VRML97 treats an Inline url as an ordered list of places to look for one
+# resource, so a browser tries each in turn and uses the first that loads.
+# The first entry here deliberately does not exist; the second does, and its
+# geometry is what has to arrive.
+#
+# Keep both entries: a single-entry list still reproduced the original
+# TypeError, but only a list with a dead first candidate proves the fallback
+# is actually walked rather than the first element being taken blindly.
+Inline {
+  url [
+    "09_inline_absent.wrl"
+    "09_inline_child.wrl"
+  ]
+}

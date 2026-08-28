@@ -192,3 +192,50 @@ whose minor number is below 4, yet true on 5.4 — a bug no single-version run c
 have found. `test_version_predicate_matches_running_blender` ties the lifted
 expression back to the flag the add-on actually computed, so the other two cannot pass
 against an expression that is no longer the one in use.
+
+## `09_inline_url_candidates.wrl` + `09_inline_child.wrl`
+
+A VRML97 `Inline` `url` is an **MFString**: an ordered list of places to look for one
+resource, tried in turn until one loads. The parser wrapped that whole list as a single
+candidate, so a `list` object reached `bpy.path.resolve_ncase()` and `os.path.exists()`
+raised `TypeError: stat: path should be string, bytes, os.PathLike or integer, not
+list` while the file was still being parsed. The failure is in the wrapping rather than
+the length, so it did not need a multi-entry url to trigger: **no** `Inline` could be
+read, and the exception aborted the whole import before any geometry was built.
+
+The two files are a pair and only test anything together — `09_inline_child.wrl` is
+what the parent inlines, and its four vertices are the assertion. Keep them side by
+side: the second candidate is spelled relative, so it resolves against the parent's own
+directory.
+
+The first candidate, `09_inline_absent.wrl`, must **stay absent**. A fix that simply
+took `url[0]` instead of the whole list would clear the `TypeError` and still fail to
+load anything, and this fixture is what separates the two. Creating that file — or
+reordering the list so the existing entry comes first — silently turns the regression
+back into a plain smoke test.
+
+`castle-model-converter --validate` accepts the pair, warning only that the deliberately
+absent first candidate could not be downloaded. Castle also stops at the first candidate
+that loads: given a list whose first entry exists it never reports the second, which is
+the ordered first-success-wins behaviour the importer now matches.
+
+## The generated `Inline` candidate tests
+
+The remaining `test_inline_url_*` cases build their worlds in a temporary directory via
+the `inline_world()` helper rather than committing a fixture per permutation. What is
+under test is the *candidate list*, so the tests vary the `url` field directly and write
+whichever children that permutation needs.
+
+`INLINE_SQUARE` and `INLINE_TRIANGLE` differ only in vertex count (4 against 3). That is
+deliberate: it lets a test say *which* candidate was loaded, not merely that something
+arrived. `test_inline_url_first_valid_candidate_wins` relies on it twice over — 3
+vertices proves the first candidate won, and it also rules out both being merged, which
+would give 7.
+
+`test_inline_url_resolves_relative_to_its_world` changes the process working directory
+before importing. Relative urls resolve against the file that names them, and without
+the `chdir` the test would still pass on a resolver that leaned on the CWD.
+
+X3D/XML is unaffected: `x3dNode` overrides `parse()` entirely and X3D `Inline` is an
+upstream `# TODO`, so an `<Inline>` element imports as an empty scene both before and
+after this change. The repaired code path is classic-VRML only.
