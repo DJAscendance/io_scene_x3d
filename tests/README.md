@@ -59,6 +59,8 @@ third-party or archive content is committed here.
 | `20_externproto_glview_geometry_field.wrl` | **Non-conformant historical dialect on purpose**: the same form in an SFNode field, `geometry EXTERNPROTO Panel [...]` |
 | `21_externproto_extra_token_rejected.wrl` | **Malformed on purpose**: an extra token between the field name and the keyword — must stay rejected |
 | `22_externproto_numeric_name_rejected.wrl` | **Malformed on purpose**: `3Marker` is not a valid nodeTypeId — must stay rejected |
+| `23_ifs_facewise_normalindex.wrl` | **Non-conformant historical data on purpose**: `normalPerVertex TRUE` with a per-face `normalIndex` — the blaxxun avatar layout |
+| `24_ifs_pervertex_normalindex.wrl` | Control: the same two quads with a real per-corner `normalIndex`, so custom split normals are applied |
 
 ## A note on the unterminated fixture
 
@@ -407,3 +409,76 @@ separate, pre-existing gap and deliberately not addressed here.
 group: `17` and `19` express the same construct, so it asserts they import *identically*
 — object, mesh, vertex and polygon counts alike. A change that made the vendor path
 skip tokens rather than read them would show up there rather than as a crash.
+
+## The `IndexedFaceSet` normal fixtures (`23`–`24`)
+
+`23` and `24` are the same geometry — two quads sharing an edge, six vertices, eight
+corners — and differ only in `normalIndex`. Keeping them identical apart from that one
+field is what makes the pair a controlled comparison: any difference the suite observes
+between them is attributable to the normal data and nothing else.
+
+### What the bad data is
+
+Historical blaxxun avatars (`steve2.wrl` in the compatibility corpus is the worked
+example) declare `normalPerVertex TRUE` and then write a `normalIndex` holding one index
+per *face*, separated by `-1`:
+
+```
+normalPerVertex TRUE
+normalIndex [ 0, -1, 1, -1, 2, -1, ... ]
+```
+
+That data is **non-conformant**. Under `normalPerVertex TRUE`, a non-empty
+`normalIndex` is indexed analogously to `colorIndex`: it must hold enough indices to
+correspond to `coordIndex`, with its `-1` end-of-face markers in the corresponding
+places (ISO/IEC 14772-1:1997, `IndexedFaceSet`). A per-face list satisfies neither
+requirement — it does not supply one index per mesh corner, and its `-1`s fall where
+real indices are expected, so they are read as indices into the `Normal` node's vector
+list, where they do not belong.
+
+So `23` is a deliberately malformed fixture, not a valid VRML97 one: its *syntax* is
+well-formed and its node structure is ordinary, but its normal data violates the
+`normalIndex` cardinality and separator requirements. Permissive browsers accept it
+anyway — Castle validates `23` with no warnings at all, and loads `steve2.wrl` itself,
+carrying the `Normal` nodes and their `normalIndex` through a conversion verbatim. That
+tolerance is why the data survived in historical content, and it is the behaviour the
+importer has to be robust against; it is not evidence that the data conforms.
+
+### Why it used to abort the file
+
+`importMesh_IndexedFaceSet()` de-flattens `normalIndex` per face and builds one vector
+per corner. Both defects above surface as importer crashes rather than as a rejected
+file:
+
+- too few (or too many) corners reaches
+  `attributes["temp_custom_normals"].data.foreach_set("vector", co)`, and a
+  `FLOAT_VECTOR`/`CORNER` attribute takes **exactly** three floats per loop. Any other
+  length raises a bare `RuntimeError: internal error setting the array` — the message
+  names neither the file nor the field.
+- an out-of-range index raises `IndexError` while the list is still being built, before
+  any length check could run.
+
+Either one propagated out of the operator, so a single unusable `normalIndex` cost the
+entire file. `steve2.wrl` imported nothing at all.
+
+`test_corner_attribute_rejects_a_mismatched_array` pins that Blender invariant directly
+on a scratch mesh, so the reason the guard exists stays checkable independently of any
+fixture.
+
+### What the fix does, and what `24` protects
+
+The importer now validates the de-flattened index list — one index per corner, every
+index inside the `Normal` node — *before* dereferencing it. Normals that fit are applied
+exactly as before; normals that do not are dropped with a warning and the geometry is
+kept, leaving Blender to compute normals itself.
+
+`24` is the reason the guard cannot simply be widened into "skip normals when anything
+looks odd". It supplies a genuine per-corner `normalIndex`, and the suite asserts it
+still reaches `normals_split_custom_set()` with the `+Z` normals the fixture names. `23`
+asserts the complement: `has_custom_normals` is false, no `temp_custom_normals` scratch
+attribute is left behind, and the six vertex positions and both quads' connectivity are
+unchanged.
+
+Asserting positions and connectivity, not just counts, is deliberate — it is what stops
+an implementation that "fixes" the crash by discarding or reordering geometry from
+passing the suite.

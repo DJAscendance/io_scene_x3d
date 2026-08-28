@@ -1306,6 +1306,107 @@ def test_vendor_recognition_predicate_is_narrow():
             "recognition is too wide: it accepted %r" % (words,))
 
 
+def imported_mesh(fixture):
+    """Import ``fixture`` and return its single mesh datablock."""
+    import_fixture(fixture)
+    meshes = [o.data for o in bpy.data.objects if o.type == "MESH"]
+    assert len(meshes) == 1, "expected exactly one mesh, got %d" % len(meshes)
+    return meshes[0]
+
+
+# The two grids below are the same two quads, so every geometric assertion is
+# shared; only the normalIndex differs.
+NORMAL_FIXTURE_VERTS = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0),
+                        (0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (2.0, 1.0, 0.0)]
+NORMAL_FIXTURE_POLYS = [(0, 1, 4, 3), (1, 2, 5, 4)]
+
+
+def assert_two_quad_geometry(me, label):
+    """Assert the shared topology of fixtures 23 and 24.
+
+    Checking positions and connectivity, not just counts, is what stops a
+    "fix" that suppresses the error by dropping or reordering geometry from
+    passing.
+    """
+    assert len(me.vertices) == 6, "%s: expected 6 vertices, got %d" % (label, len(me.vertices))
+    assert len(me.polygons) == 2, "%s: expected 2 polygons, got %d" % (label, len(me.polygons))
+    assert len(me.loops) == 8, "%s: expected 8 loops, got %d" % (label, len(me.loops))
+    got_co = [tuple(round(c, 6) for c in v.co) for v in me.vertices]
+    assert got_co == NORMAL_FIXTURE_VERTS, (
+        "%s: vertex positions changed: %r" % (label, got_co))
+    got_polys = [tuple(p.vertices) for p in me.polygons]
+    assert got_polys == NORMAL_FIXTURE_POLYS, (
+        "%s: face connectivity changed: %r" % (label, got_polys))
+
+
+def test_facewise_normalindex_does_not_raise():
+    """A per-face normalIndex under normalPerVertex TRUE imports.
+
+    This is the blaxxun avatar layout (steve2.wrl in the historical corpus).
+    De-flattening it per-vertex yields neither one index per corner nor, once
+    the -1 separators are read as indices, indices that exist, so the importer
+    used to die with "internal error setting the array" out of the CORNER
+    attribute, aborting the whole file.
+    """
+    me = imported_mesh("23_ifs_facewise_normalindex.wrl")
+    assert_two_quad_geometry(me, "23")
+
+
+def test_facewise_normalindex_discards_only_the_normals():
+    """The unusable normals are dropped; nothing else about the mesh is.
+
+    Blender falls back to computed normals, which is what an independent
+    parser (Castle) effectively renders for this file too.
+    """
+    me = imported_mesh("23_ifs_facewise_normalindex.wrl")
+    assert not me.has_custom_normals, (
+        "unusable normalIndex was applied as custom split normals anyway")
+    assert "temp_custom_normals" not in me.attributes, (
+        "the scratch normal attribute was left on the mesh: %r"
+        % ([a.name for a in me.attributes],))
+
+
+def test_pervertex_normalindex_still_applies_custom_normals():
+    """The conforming path is untouched by the guard.
+
+    24 is 23 with a normalIndex that really does name one normal per corner.
+    It must still reach normals_split_custom_set(), or the guard would have
+    been written too wide and silently thrown away good normals.
+    """
+    me = imported_mesh("24_ifs_pervertex_normalindex.wrl")
+    assert_two_quad_geometry(me, "24")
+    assert me.has_custom_normals, (
+        "a conforming per-vertex normalIndex no longer produces custom normals")
+    assert "temp_custom_normals" not in me.attributes, (
+        "the scratch normal attribute was left on the mesh: %r"
+        % ([a.name for a in me.attributes],))
+    normals = [tuple(round(c, 5) for c in n.vector) for n in me.corner_normals]
+    assert normals == [(0.0, 0.0, 1.0)] * 8, (
+        "custom split normals are not the +Z the fixture supplies: %r" % (normals,))
+
+
+def test_corner_attribute_rejects_a_mismatched_array():
+    """Pin the Blender invariant the guard exists to satisfy.
+
+    A FLOAT_VECTOR/CORNER attribute takes exactly 3 floats per loop; both a
+    short and a long sequence raise.  If a future Blender ever accepted these,
+    the guard would be over-restrictive and this test says so.
+    """
+    me = bpy.data.meshes.new("corner_probe")
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    exact = 3 * len(me.loops)
+    for label, count in (("short", exact - 3), ("long", exact + 3)):
+        attr = me.attributes.new("probe_" + label, 'FLOAT_VECTOR', 'CORNER')
+        try:
+            attr.data.foreach_set("vector", [0.0, 0.0, 1.0] * (count // 3))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError(
+                "a %s (%d float) array was accepted for %d loops"
+                % (label, count, len(me.loops)))
+
+
 TESTS = [
     test_extension_registers,
     test_single_line_string,
@@ -1355,6 +1456,10 @@ TESTS = [
     test_extra_token_before_externproto_is_still_rejected,
     test_non_identifier_proto_name_is_still_rejected,
     test_vendor_recognition_predicate_is_narrow,
+    test_facewise_normalindex_does_not_raise,
+    test_facewise_normalindex_discards_only_the_normals,
+    test_pervertex_normalindex_still_applies_custom_normals,
+    test_corner_attribute_rejects_a_mismatched_array,
 ]
 
 if SELF_TEST:

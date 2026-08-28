@@ -2195,15 +2195,34 @@ def importMesh_IndexedFaceSet(geom, ancestry):
         if per_vertex:
             if len(normal_index) == 0:
                 normal_index = index
-            co = [co for f in processPerVertexIndex(normal_index)
-                  for v in f
-                  for co in mathutils.Vector(vectors[v]).normalized().to_tuple()]
-            bpymesh.vertices.foreach_set("normal", co)
+            # One normal index per mesh corner, in corner order.  This has to
+            # be checked before it is dereferenced: normalIndex is only as
+            # trustworthy as the file, and both failure modes it produces raise
+            # out of the importer rather than reporting a bad file.  A list that
+            # is not exactly one vector per corner makes the CORNER attribute
+            # foreach_set() below fail with a bare "internal error setting the
+            # array", and an index outside the Normal node's vector list raises
+            # IndexError while the list is being built.  Historical blaxxun
+            # avatars hit both: they declare normalPerVertex TRUE and then write
+            # a per-face normalIndex, whose -1 separators are neither the right
+            # count nor valid indices.  Bind the normals only when they fit, and
+            # otherwise keep the geometry and let Blender compute normals.
+            corner_normals = [v for f in processPerVertexIndex(normal_index) for v in f]
+            if (len(corner_normals) == len(bpymesh.loops)
+                    and all(0 <= v < len(vectors) for v in corner_normals)):
+                co = [co for v in corner_normals
+                      for co in mathutils.Vector(vectors[v]).normalized().to_tuple()]
+                bpymesh.vertices.foreach_set("normal", co)
 
-            # Mesh must be validated before assigning normals, but validation might
-            # reorder corners. We must store normals in a temporary attribute
-            bpymesh.attributes.new("temp_custom_normals", 'FLOAT_VECTOR', 'CORNER')
-            bpymesh.attributes["temp_custom_normals"].data.foreach_set("vector", co)
+                # Mesh must be validated before assigning normals, but validation might
+                # reorder corners. We must store normals in a temporary attribute
+                bpymesh.attributes.new("temp_custom_normals", 'FLOAT_VECTOR', 'CORNER')
+                bpymesh.attributes["temp_custom_normals"].data.foreach_set("vector", co)
+            else:
+                logger.warning(
+                    "discarding unusable normalIndex: %d indices for %d mesh corners, "
+                    "into %d normals", len(corner_normals), len(bpymesh.loops), len(vectors))
+                normals = None
         else:
             co = [co for (i, f) in enumerate(faces)
                   for j in f

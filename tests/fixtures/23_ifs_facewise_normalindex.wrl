@@ -1,0 +1,23 @@
+#VRML V2.0 utf8
+# Two quads sharing an edge, carrying the normal layout historical blaxxun
+# avatar exporters produced: normalPerVertex is TRUE, but normalIndex holds one
+# index per *face* with -1 separators, so it cannot fill every mesh corner.
+# steve2.wrl (blaxxun developer guide avatar) is the corpus example.  The
+# importer must drop the unusable normals and still build the geometry.
+Shape {
+  appearance Appearance { material Material { diffuseColor 0.8 0.2 0.2 } }
+  geometry IndexedFaceSet {
+    coord Coordinate {
+      point [ 0 0 0, 1 0 0, 2 0 0,
+              0 1 0, 1 1 0, 2 1 0 ]
+    }
+    normal Normal {
+      vector [ 0 0 1,
+               0 0 1 ]
+    }
+    normalPerVertex TRUE
+    normalIndex [ 0, -1, 1 ]
+    coordIndex [ 0, 1, 4, 3, -1,
+                 1, 2, 5, 4, -1 ]
+  }
+}
