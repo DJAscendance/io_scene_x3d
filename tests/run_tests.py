@@ -1407,6 +1407,272 @@ def test_corner_attribute_rejects_a_mismatched_array():
                 % (label, count, len(me.loops)))
 
 
+class ReportRecorder:
+    """Stand in for the operator so ``load()``'s reports can be inspected.
+
+    ``bpy.ops`` turns an ERROR report into a RuntimeError and swallows the
+    return value, so the return value and the message cannot be observed
+    through the same call.  Driving ``load()`` with a recorder gets both, and
+    a separate test covers what the operator itself does with them.
+    """
+
+    def __init__(self):
+        self.reports = []
+
+    def report(self, kind, message):
+        self.reports.append((set(kind), message))
+
+
+def load_with_recorder(path):
+    """Call the add-on's ``load()`` on ``path``; return (result, recorder)."""
+    ext = load_extension()
+    reset_scene()
+    recorder = ReportRecorder()
+    result = ext.import_x3d.load(bpy.context, path, operator=recorder)
+    return result, recorder
+
+
+def assert_reported_unsupported(path, label):
+    """Assert ``path`` is declined as an unsupported format, and say so."""
+    result, recorder = load_with_recorder(path)
+    assert result == {'CANCELLED'}, (
+        "%s: expected CANCELLED, got %r" % (label, result))
+    errors = [m for kind, m in recorder.reports if 'ERROR' in kind]
+    assert len(errors) == 1, (
+        "%s: expected one reported error, got %r" % (label, recorder.reports))
+    # Assert the substance of the message, not its exact wording: it must name
+    # the version that was refused and the one the importer does read.
+    message = errors[0]
+    assert 'VRML 1.0' in message and 'not supported' in message, (
+        "%s: the report does not say VRML 1.0 is unsupported: %r" % (label, message))
+    assert 'VRML97' in message or 'VRML 2.0' in message, (
+        "%s: the report does not name a supported version: %r" % (label, message))
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    assert not meshes, "%s: a declined file still produced geometry" % label
+    return message
+
+
+def test_vrml1_is_declined_with_a_diagnostic():
+    """A VRML 1.0 file is recognized and refused, not silently emptied.
+
+    Before this, the classic parser read VRML 1.0 without complaining, found
+    none of the VRML97 nodes it looks for, and the operator returned FINISHED
+    over an empty scene -- indistinguishable from a file that really held
+    nothing.
+    """
+    assert_reported_unsupported(
+        os.path.join(FIXTURES, "25_vrml1_unsupported.wrl"), "plain VRML 1.0")
+
+
+def test_vrml1_is_declined_through_the_operator():
+    """The refusal reaches the user through the operator, not as a traceback.
+
+    ``bpy.ops`` raises RuntimeError carrying a reported ERROR; that is the
+    operator error channel, and what the message says is the point.  An
+    unhandled UnsupportedFormatError would arrive here too, so the test also
+    pins that the importer is not simply leaking its own exception.
+    """
+    load_extension()
+    reset_scene()
+    try:
+        bpy.ops.import_scene.x3d(
+            filepath=os.path.join(FIXTURES, "25_vrml1_unsupported.wrl"))
+    except RuntimeError as ex:
+        text = str(ex)
+    else:
+        raise AssertionError("the operator reported nothing for a VRML 1.0 file")
+    # An exception left unhandled inside execute() also surfaces as a
+    # RuntimeError here, but one whose text is a formatted traceback.  The
+    # message has to be the reported one.
+    assert 'Traceback' not in text, (
+        "a raw traceback reached the caller: %r" % (text,))
+    assert text.strip().startswith('Error: VRML 1.0 is not supported'), (
+        "unexpected operator error: %r" % (text,))
+
+
+def test_gzipped_vrml1_is_declined_too():
+    """Compressed VRML 1.0 is judged on its decompressed text.
+
+    Most historical .wrl content is gzipped under an ordinary name, so version
+    detection has to run after Phase 1B's content-based decompression rather
+    than on the raw bytes -- where the header is not visible at all.
+    """
+    with gzipped_fixture("25_vrml1_unsupported.wrl", ".wrl") as path:
+        assert_reported_unsupported(path, "gzipped VRML 1.0")
+
+
+def test_vrml2_control_still_imports():
+    """The VRML97 twin of the VRML 1.0 fixture is unaffected."""
+    summary = import_fixture("26_vrml2_control.wrl")
+    assert summary["meshes"] == 1 and summary["verts"] == 4, (
+        "the VRML97 control no longer imports: %r" % (summary,))
+
+
+def test_vrml1_header_below_the_first_line_is_ignored():
+    """Only the header line decides the version.
+
+    A VRML97 file may quote the VRML 1.0 header in a comment or a string; a
+    substring search would reject it.
+    """
+    summary = import_fixture("27_vrml1_header_in_body.wrl")
+    assert summary["meshes"] == 1 and summary["verts"] == 4, (
+        "a VRML97 file was rejected for mentioning the VRML 1.0 header: %r" % (summary,))
+
+
+def test_headerless_file_behaviour_is_preserved():
+    """Files with no header at all are still read, exactly as before.
+
+    The historical corpus holds these, and this lane refuses only positively
+    identified VRML 1.0 -- an absent header is not evidence of a version.
+    """
+    summary = import_fixture("28_headerless.wrl")
+    assert summary["meshes"] == 1 and summary["verts"] == 4, (
+        "a headerless file stopped importing: %r" % (summary,))
+
+
+def test_version_detection_is_narrow():
+    """Pin exactly which first lines count as VRML 1.0.
+
+    The negatives matter more than the positives here: an XML X3D document
+    opens with version="1.0", and classic X3D has a #X3D header, so a loose
+    check would refuse files this importer reads today.
+    """
+    ext = load_extension()
+    is_vrml1 = ext.import_x3d.isVrml1Header
+    accepted = [
+        "#VRML V1.0 ascii\nSeparator {}\n",
+        "#VRML V1.0\n",                        # no character set
+        "#VRML V1.0 ascii\r\nSeparator {}\n",  # CRLF
+        "\ufeff#VRML V1.0 ascii\n",            # UTF-8 BOM
+    ]
+    for text in accepted:
+        assert is_vrml1(text), "not recognized as VRML 1.0: %r" % (text,)
+    rejected = [
+        "#VRML V2.0 utf8\nShape {}\n",
+        "#X3D V3.0 utf8\nShape {}\n",
+        '<?xml version="1.0"?>\n<X3D profile="Immersive"></X3D>\n',
+        "#VRML V2.0 utf8\n# see also #VRML V1.0 ascii\n",  # header quoted later
+        "#VRML V1.00 ascii\n",                            # different version
+        "Shape {}\n",                                     # no header
+        "",
+    ]
+    for text in rejected:
+        assert not is_vrml1(text), "wrongly recognized as VRML 1.0: %r" % (text,)
+
+
+def test_x3d_xml_still_imports():
+    """The XML path is untouched by classic-format version detection."""
+    summary = import_fixture("05_smoke.x3d")
+    assert summary["meshes"] == 1 and summary["verts"] == 4, (
+        "X3D XML import regressed: %r" % (summary,))
+
+
+class SelectedFile:
+    """Stand in for a Blender file-select entry, which carries only a name."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+def load_selection(names):
+    """Call ``load()`` on a multi-file selection of fixtures.
+
+    The operator hands ``load()`` a ``directory`` plus a list of entries with a
+    ``.name``, which is a different code path from the single ``filepath`` the
+    other tests use.  Returns (result, recorder).
+    """
+    ext = load_extension()
+    reset_scene()
+    recorder = ReportRecorder()
+    result = ext.import_x3d.load(
+        bpy.context,
+        os.path.join(FIXTURES, names[0]),
+        operator=recorder,
+        files=[SelectedFile(name) for name in names],
+        directory=FIXTURES,
+    )
+    return result, recorder
+
+
+def selection_summary():
+    """Summarise what a selection left in the scene."""
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    return {
+        "meshes": len(meshes),
+        "verts": sum(len(o.data.vertices) for o in meshes),
+    }
+
+
+def assert_skipped_with_a_warning(names, label):
+    """A mixed selection finishes, warns, and names what it skipped."""
+    result, recorder = load_selection(names)
+    assert result == {'FINISHED'}, (
+        "%s: expected FINISHED, got %r" % (label, result))
+    warnings = [m for kind, m in recorder.reports if 'WARNING' in kind]
+    assert len(warnings) == 1, (
+        "%s: expected one warning, got %r" % (label, recorder.reports))
+    assert not [m for kind, m in recorder.reports if 'ERROR' in kind], (
+        "%s: a mixed selection reported an error: %r" % (label, recorder.reports))
+    assert 'VRML 1.0' in warnings[0], (
+        "%s: the warning does not name the skipped format: %r" % (label, warnings[0]))
+    return warnings[0]
+
+
+def test_mixed_selection_imports_the_readable_file():
+    """A VRML 1.0 file in a selection is skipped; a VRML97 sibling still imports.
+
+    One unreadable file must not cost the whole selection, and the skip has to
+    be visible -- silently dropping it is the defect this lane exists to fix.
+    """
+    for names, label in (
+            (["25_vrml1_unsupported.wrl", "26_vrml2_control.wrl"], "VRML 1.0 first"),
+            (["26_vrml2_control.wrl", "25_vrml1_unsupported.wrl"], "VRML97 first"),
+    ):
+        assert_skipped_with_a_warning(names, label)
+        summary = selection_summary()
+        assert summary["meshes"] == 1 and summary["verts"] == 4, (
+            "%s: the readable file did not import: %r" % (label, summary))
+
+
+def test_mixed_selection_with_an_unparsable_sibling_still_finishes():
+    """Pin the boundary of this lane against the importer's older accounting.
+
+    Phase 1I tracks only files it positively identified as VRML 1.0 and
+    declined.  It does not track whether the *other* selected files produced
+    anything, so a selection of one VRML 1.0 file and one VRML97 file that
+    fails to parse still reports FINISHED with a warning and an empty scene.
+
+    That is counterintuitive and it is pinned deliberately: the result belongs
+    to the importer's pre-existing per-file parse-failure handling, which this
+    lane does not redesign.  A future change to that accounting should update
+    this test knowingly rather than discover it.
+    """
+    assert_skipped_with_a_warning(
+        ["25_vrml1_unsupported.wrl", "29_vrml2_no_root_node.wrl"],
+        "VRML 1.0 with an unparsable sibling")
+    summary = selection_summary()
+    assert summary["meshes"] == 0, (
+        "the unparsable sibling produced geometry: %r" % (summary,))
+
+
+def test_selection_of_only_vrml1_files_is_cancelled():
+    """When nothing in the selection could be read, the operator must not claim success."""
+    names = ["25_vrml1_unsupported.wrl", "25_vrml1_unsupported.wrl"]
+    result, recorder = load_selection(names)
+    assert result == {'CANCELLED'}, (
+        "an all-VRML 1.0 selection reported %r" % (result,))
+    errors = [m for kind, m in recorder.reports if 'ERROR' in kind]
+    assert len(errors) == 1, (
+        "expected one reported error, got %r" % (recorder.reports,))
+    assert 'VRML 1.0' in errors[0] and 'not supported' in errors[0], (
+        "the report does not say VRML 1.0 is unsupported: %r" % (errors[0],))
+    assert not [m for kind, m in recorder.reports if 'WARNING' in kind], (
+        "a wholly declined selection also warned: %r" % (recorder.reports,))
+    summary = selection_summary()
+    assert summary["meshes"] == 0, (
+        "a wholly declined selection produced geometry: %r" % (summary,))
+
+
 TESTS = [
     test_extension_registers,
     test_single_line_string,
@@ -1460,6 +1726,17 @@ TESTS = [
     test_facewise_normalindex_discards_only_the_normals,
     test_pervertex_normalindex_still_applies_custom_normals,
     test_corner_attribute_rejects_a_mismatched_array,
+    test_vrml1_is_declined_with_a_diagnostic,
+    test_vrml1_is_declined_through_the_operator,
+    test_gzipped_vrml1_is_declined_too,
+    test_vrml2_control_still_imports,
+    test_vrml1_header_below_the_first_line_is_ignored,
+    test_headerless_file_behaviour_is_preserved,
+    test_version_detection_is_narrow,
+    test_x3d_xml_still_imports,
+    test_mixed_selection_imports_the_readable_file,
+    test_mixed_selection_with_an_unparsable_sibling_still_finishes,
+    test_selection_of_only_vrml1_files_is_cancelled,
 ]
 
 if SELF_TEST:

@@ -1440,6 +1440,45 @@ def isGzipFile(path):
         return file.read(len(GZIP_MAGIC)) == GZIP_MAGIC
 
 
+class UnsupportedFormatError(Exception):
+    """A file whose format was recognized, and is deliberately not supported.
+
+    Distinct from a parse failure: nothing is wrong with the file, the
+    importer just does not read that language.  Raised so the operator can
+    tell the user instead of leaving them with an empty scene.
+    """
+
+
+# The classic header is the file's first line, and the version token is the
+# only part of it this importer has to tell apart:
+#
+#     #VRML V1.0 ascii     VRML 1.0 -- a different language, not supported
+#     #VRML V2.0 utf8      VRML97   -- what the classic parser reads
+#     #X3D V3.0 utf8       classic-encoded X3D
+#
+# Matched case-sensitively and only at the start of the first line, so that
+# the same text inside a later comment, string or metadata field cannot
+# trigger it.  Deliberately no tolerance for the near-misses the historical
+# corpus also holds ("#vrml v1.0", "# VRML V1.0", "#VRML 1.0 ASC11"): those
+# are not conformant headers, and guessing at them would risk rejecting a
+# file this importer might otherwise have read something out of.
+VRML1_HEADER = '#VRML V1.0'
+
+
+def isVrml1Header(data):
+    """Return True when ``data`` opens with a conformant VRML 1.0 header.
+
+    ``data`` is decompressed text, so gzipped and plain files are judged the
+    same way.  A UTF-8 BOM is tolerated ahead of the '#'; nothing else is.
+    """
+    first_line = data.lstrip('\ufeff').split('\n', 1)[0].rstrip()
+    if not first_line.startswith(VRML1_HEADER):
+        return False
+    # Either the bare version, or the version followed by its character set.
+    remainder = first_line[len(VRML1_HEADER):]
+    return remainder == '' or remainder[:1].isspace()
+
+
 def gzipOpen(path):
     import gzip
 
@@ -1473,6 +1512,14 @@ def vrml_parse(path):
 
     if data is None:
         return None, 'Failed to open file: ' + path
+
+    if isVrml1Header(data):
+        # VRML 1.0 shares neither node set nor field syntax with VRML97.  The
+        # classic parser reads it without complaining and finds almost nothing
+        # it recognizes, so without this the user gets an empty scene and no
+        # explanation.
+        raise UnsupportedFormatError(
+            'VRML 1.0 is not supported. This importer reads VRML97 (VRML 2.0) and XML X3D.')
 
     # Stripped above
     lines[:] = vrmlFormat(data)
@@ -4504,6 +4551,7 @@ def load_with_profiler(
 def load(context,
          filepath,
          *,
+         operator=None,
          files=None,
          directory=None,
          global_scale=1.0,
@@ -4515,16 +4563,34 @@ def load(context,
 
     paths = [os.path.join(directory, name.name) for name in files] if files else [filepath]
 
+    unsupported = []
     for file in paths:
         # loadWithProfiler(operator, context, filepath, global_matrix)
-        load_web3d(context, file,
-                PREF_FLAT=True,
-                PREF_CIRCLE_DIV=16,
-                global_scale=global_scale,
-                global_matrix=global_matrix,
-                as_collection=as_collection,
-                solidify=solidify,
-                solidify_value=solidify_value
-                )
+        try:
+            load_web3d(context, file,
+                    PREF_FLAT=True,
+                    PREF_CIRCLE_DIV=16,
+                    global_scale=global_scale,
+                    global_matrix=global_matrix,
+                    as_collection=as_collection,
+                    solidify=solidify,
+                    solidify_value=solidify_value
+                    )
+        except UnsupportedFormatError as ex:
+            # A format we recognize and decline to read is a result, not a
+            # crash: report it rather than letting the traceback out, and
+            # keep going so one such file cannot cost a whole selection.
+            logger.error('%s: %s', file, ex)
+            unsupported.append(str(ex))
+
+    if unsupported and len(unsupported) == len(paths):
+        # Nothing was imported, so the operator must not claim success.
+        if operator is not None:
+            operator.report({'ERROR'}, unsupported[0])
+        return {'CANCELLED'}
+
+    if unsupported and operator is not None:
+        operator.report({'WARNING'}, '%d of %d files skipped: %s'
+                        % (len(unsupported), len(paths), unsupported[0]))
 
     return {'FINISHED'}

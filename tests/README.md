@@ -61,6 +61,11 @@ third-party or archive content is committed here.
 | `22_externproto_numeric_name_rejected.wrl` | **Malformed on purpose**: `3Marker` is not a valid nodeTypeId — must stay rejected |
 | `23_ifs_facewise_normalindex.wrl` | **Non-conformant historical data on purpose**: `normalPerVertex TRUE` with a per-face `normalIndex` — the blaxxun avatar layout |
 | `24_ifs_pervertex_normalindex.wrl` | Control: the same two quads with a real per-corner `normalIndex`, so custom split normals are applied |
+| `25_vrml1_unsupported.wrl` | **A different language on purpose**: a valid VRML 1.0 world, here to be recognized and declined |
+| `26_vrml2_control.wrl` | Control: the same square as `25`, written in VRML97 — must still import |
+| `27_vrml1_header_in_body.wrl` | VRML97 that quotes the VRML 1.0 header in a comment and a string — must still import |
+| `28_headerless.wrl` | No header at all, as historical files sometimes are — behaviour is preserved, not tightened |
+| `29_vrml2_no_root_node.wrl` | **Holds no node on purpose**: VRML97 that fails to parse, used to pin the multi-file accounting boundary |
 
 ## A note on the unterminated fixture
 
@@ -482,3 +487,95 @@ unchanged.
 Asserting positions and connectivity, not just counts, is deliberate — it is what stops
 an implementation that "fixes" the crash by discarding or reordering geometry from
 passing the suite.
+
+## The VRML 1.0 fixtures (`25`–`29`)
+
+### VRML 1.0 is not VRML97, and never was
+
+The two share a name and nothing else that matters here: different node set
+(`Separator`, `Coordinate3`), different field syntax, different file header.
+This importer reads VRML97 and XML X3D. It does not read VRML 1.0 and this lane does
+not change that — it only makes the refusal visible.
+
+Handed a VRML 1.0 file, the classic parser used to tokenize it happily, look for the
+VRML97 nodes `load_web3d()` dispatches on, find none of them, and return `FINISHED`
+over an empty scene. That is indistinguishable from importing a file that genuinely
+holds nothing, which is the whole defect: the user is told the import worked.
+
+The format is not rare in historical content. In the compatibility corpus roughly one
+`.wrl` in thirty is VRML 1.0, and most of the corpus is gzip-compressed under an
+ordinary `.wrl` name.
+
+### The recognition rule
+
+The header is the first line of the file, and only its version token is read:
+
+```
+#VRML V1.0 ascii     VRML 1.0   -- declined
+#VRML V2.0 utf8      VRML97     -- the classic parser's input
+#X3D V3.0 utf8       classic X3D
+```
+
+`isVrml1Header()` matches `#VRML V1.0` at the start of the first line,
+case-sensitively, followed by whitespace or nothing. A UTF-8 BOM ahead of the `#` is
+tolerated; nothing else is.
+
+Both halves of that are load-bearing, and `test_version_detection_is_narrow` pins the
+negatives as tightly as the positives:
+
+- **First line only.** `27` is VRML97 that quotes `#VRML V1.0 ascii` in a comment and
+  again inside a `WorldInfo` string. A substring search would refuse a file that
+  imports fine today.
+- **`#VRML` specifically.** An XML X3D document opens `<?xml version="1.0"?>`, and
+  classic X3D opens `#X3D`. Neither may be mistaken for VRML 1.0.
+
+The corpus also holds near-misses — `#vrml v1.0 ascii`, `# VRML V1.0 ascii`,
+`#VRML 1.0 ASC11` — that this deliberately does **not** recognize. They are not
+conformant headers, and each one accepted is a file the importer stops trying to read.
+They keep the previous behaviour, and so does `28`: a file with no header at all is not
+evidence of a version, so headerless input is still parsed as before.
+
+### Detection runs on decompressed text
+
+Phase 1B made gzip detection content-based, because compressed VRML is routinely
+distributed under a plain `.wrl` name. Version detection sits after it, on the
+decompressed text, so a gzipped VRML 1.0 file is judged by the same rule as a plain
+one — the header is not visible in the raw bytes at all.
+`test_gzipped_vrml1_is_declined_too` compresses `25` at run time rather than committing
+a binary fixture, the same way the Phase 1B tests do.
+
+### What the user gets
+
+`vrml_parse()` raises `UnsupportedFormatError`, `load()` catches it, and reports it.
+A selection in which *every* file was identified as VRML 1.0 is reported as an error
+and returns `{'CANCELLED'}` — nothing was imported, so the operator must not claim
+success.
+
+In a mixed selection, the files positively identified as VRML 1.0 are skipped and named
+in a warning, and every other selected file keeps the importer's existing per-file
+behaviour; the result is `{'FINISHED'}`.
+
+**`FINISHED` here does not mean any file produced geometry.** What `load()` counts is
+"were all the selected files recognized as VRML 1.0", not "did any file import
+successfully". A VRML97 file that fails to parse still contributes nothing and is still
+counted as though it had been handled, because parse failures are logged and swallowed
+inside `load_web3d()` exactly as they were before this lane.
+`29_vrml2_no_root_node.wrl` and
+`test_mixed_selection_with_an_unparsable_sibling_still_finishes` pin that: paired with
+`25`, the selection reports `FINISHED` with a warning over an empty scene.
+
+That is a real limitation of the importer's older success accounting, and it is
+recorded rather than fixed. This lane only tracks recognized VRML 1.0 skips; redesigning
+`load_web3d()`'s return contract and the generic parse-failure propagation is separate
+work, and doing it here would have put an unrelated behaviour change behind a
+diagnostic fix.
+
+The message names both the version refused and the versions that would work:
+
+> VRML 1.0 is not supported. This importer reads VRML97 (VRML 2.0) and XML X3D.
+
+"XML X3D" is deliberate rather than a bare "X3D". `load_web3d()` sends only `.x3d` and
+`.x3dz` to the XML parser; `.x3dv` — classic-encoded X3D — is routed to the VRML97
+parser and `__init__.py` documents it as partially supported. Naming the encoding the
+importer actually reads keeps the message from promising more than it delivers. The
+tests assert that substance rather than the exact wording.

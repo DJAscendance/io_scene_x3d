@@ -1,0 +1,8 @@
+#VRML V2.0 utf8
+# VRML97 that holds no node at all, so the classic parser fails with
+# "VRML file has no starting Node".  It stands in for any file that fails to
+# parse, and exists to pin the *boundary* of the VRML 1.0 lane: a selection
+# mixing this with a declined VRML 1.0 file still reports FINISHED, because
+# the importer's pre-existing accounting does not track whether the other
+# files produced anything.  See "What the user gets" in this directory's
+# README -- widening that accounting is deliberately not part of this lane.

@@ -151,7 +151,7 @@ class ImportX3D(bpy.types.Operator, ImportHelper):
                                         ).to_4x4()
         keywords["global_matrix"] = global_matrix
 
-        return import_x3d.load(context, **keywords)
+        return import_x3d.load(context, operator=self, **keywords)
 
     def invoke(self, context, event):
         return self.invoke_popup(context)
