@@ -1,0 +1,22 @@
+#VRML V2.0 utf8
+# A four-plane PixelTexture, whose values are eight hexadecimal digits wide.
+# A six-digit pattern still finds one token per pixel here, so nothing raises
+# and the count looks right -- it just matches the first six digits of each
+# value and drops the last byte, shifting every channel by one and inventing
+# an alpha.  This fixture exists to catch that silently rather than only the
+# louder short-token failure in 30.
+#
+# Alpha differs per pixel so a test cannot pass by assuming opaque.
+Shape {
+  appearance Appearance {
+    texture PixelTexture {
+      image 2 2 4
+      0xFF000080 0x00FF00FF
+      0x0000FF40 0x10203000
+    }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

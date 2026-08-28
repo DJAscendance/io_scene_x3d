@@ -1,0 +1,23 @@
+#VRML V2.0 utf8
+# A PixelTexture whose values are not all written to the same width.  The
+# fourth pixel is black, and the generator wrote it as "0x0" rather than
+# "0x000000" -- a plain SFInt32 in hex, with its leading zeros dropped, which
+# is what the field actually holds.  A fixed six-digit pattern skips that
+# token entirely, so the decoded run is shorter than width * height and the
+# assignment to Image.pixels raises.
+#
+# The values are deliberately one saturated primary each, so a test can tell
+# which pixel is which and in what order they were written.
+Shape {
+  appearance Appearance {
+    texture PixelTexture {
+      image 2 2 3
+      0xFF0000 0x00FF00
+      0x0000FF 0x0
+    }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

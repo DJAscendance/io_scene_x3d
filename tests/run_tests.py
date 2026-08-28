@@ -1673,6 +1673,167 @@ def test_selection_of_only_vrml1_files_is_cancelled():
         "a wholly declined selection produced geometry: %r" % (summary,))
 
 
+def base_color_image_at(path):
+    """Import ``path`` and return the image feeding the material's base colour.
+
+    Addressed through the material rather than by name: the importer also
+    hands the wrapper an alpha texture, which leaves a second, unrelated image
+    datablock in the file, and only the base-colour one carries the decoded
+    PixelTexture.
+    """
+    from bpy_extras.node_shader_utils import PrincipledBSDFWrapper
+
+    import_path(path)
+    label = os.path.basename(path)
+    materials = list(bpy.data.materials)
+    assert len(materials) == 1, (
+        "%s: expected one material, got %r" % (label, [m.name for m in materials]))
+    slot = PrincipledBSDFWrapper(materials[0]).base_color_texture
+    assert slot is not None and slot.image is not None, (
+        "%s: no image reached the material's base colour" % label)
+    return slot.image
+
+
+def base_color_image(fixture):
+    """Import a fixture by name and return its base-colour image."""
+    return base_color_image_at(os.path.join(FIXTURES, fixture))
+
+
+def assert_pixels(image, expected, label):
+    """Assert an image's dimensions, buffer cardinality and every pixel."""
+    assert tuple(image.size) == (2, 2), (
+        "%s: image is %r, not the declared 2x2" % (label, tuple(image.size)))
+    pixels = list(image.pixels)
+    # Blender sizes the buffer from the image itself: always width * height * 4
+    # floats, whatever the source had planes for.
+    assert len(pixels) == 2 * 2 * 4, (
+        "%s: pixel buffer holds %d floats, expected %d" % (label, len(pixels), 2 * 2 * 4))
+    # Compared in order, so this also pins pixel order: VRML and Blender both
+    # index from the bottom-left row upwards and the decoder writes values
+    # straight through, so a change that flipped or reordered rows would show
+    # up here rather than passing on counts alone.
+    got = [tuple(round(v, 4) for v in pixels[i:i + 4]) for i in range(0, len(pixels), 4)]
+    assert got == expected, (
+        "%s: decoded pixels are %r, expected %r" % (label, got, expected))
+
+
+def test_pixeltexture_short_hex_values_are_read():
+    """A PixelTexture value with its leading zeros dropped is still a pixel.
+
+    The field holds SFInt32s written in hex, so "0x0" and "0x000000" are the
+    same black pixel.  Reading only six-digit tokens skipped the short one,
+    left the decoded run one pixel short of width * height, and Blender
+    refused the resulting buffer outright -- the whole import died on a
+    ValueError from Image.pixels rather than losing one texture.
+    """
+    image = base_color_image("30_pixeltexture_short_hex.wrl")
+    assert_pixels(image, [
+        (1.0, 0.0, 0.0, 1.0),   # 0xFF0000
+        (0.0, 1.0, 0.0, 1.0),   # 0x00FF00
+        (0.0, 0.0, 1.0, 1.0),   # 0x0000FF
+        (0.0, 0.0, 0.0, 1.0),   # 0x0 -- the short token, opaque black
+    ], "short-form hex")
+
+
+def test_pixeltexture_rgba_values_keep_all_four_bytes():
+    """Four-plane values are eight digits wide, and all eight are significant.
+
+    This one never raised: a six-digit read still found one token per pixel,
+    so the count came out right while every channel was shifted along by one
+    and the alpha was invented.  Wrong colours are quieter than a traceback,
+    which is why the values here are asserted rather than only the count.
+    """
+    image = base_color_image("31_pixeltexture_rgba.wrl")
+    assert_pixels(image, [
+        (1.0, 0.0, 0.0, 0.502),          # 0xFF000080 -- half-transparent red
+        (0.0, 1.0, 0.0, 1.0),            # 0x00FF00FF
+        (0.0, 0.0, 1.0, 0.251),          # 0x0000FF40
+        (0.0627, 0.1255, 0.1882, 0.0),   # 0x10203000 -- fully transparent
+    ], "four-plane hex")
+
+
+def test_pixeltexture_count_mismatch_no_longer_raises():
+    """A declared size the data cannot fill degrades instead of killing the import.
+
+    Blender sizes Image.pixels from the image and rejects any other length, so
+    a file whose count genuinely disagrees with its width and height used to
+    take the whole import down with it.  The declared dimensions are kept --
+    they are what the texture coordinates were authored against -- and the
+    missing tail is padded.
+    """
+    source = os.path.join(FIXTURES, "30_pixeltexture_short_hex.wrl")
+    with open(source, encoding="utf-8") as handle:
+        text = handle.read()
+    # Same four values, now claiming to be a 3x2 image: six pixels of data are
+    # declared and only four are present.
+    text = text.replace("image 2 2 3", "image 3 2 3")
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        path = os.path.join(tmpdir, "mismatched.wrl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        summary = import_path(path)
+        assert summary["meshes"] == 1, (
+            "the shape was lost with the texture: %r" % (summary,))
+        images = [i for i in bpy.data.images if tuple(i.size) == (3, 2)]
+        assert len(images) >= 1, (
+            "no image at the declared size: %r"
+            % ([(i.name, tuple(i.size)) for i in bpy.data.images],))
+        pixels = list(images[0].pixels)
+        assert len(pixels) == 3 * 2 * 4, (
+            "pixel buffer holds %d floats, expected %d" % (len(pixels), 3 * 2 * 4))
+        assert tuple(round(v, 4) for v in pixels[0:4]) == (1.0, 0.0, 0.0, 1.0), (
+            "the data that was present did not survive the padding: %r" % (pixels[0:4],))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_pixeltexture_excess_values_are_truncated():
+    """More pixel values than the declared size are dropped, not honoured.
+
+    The mismatch above is the short direction -- fewer values than declared.
+    This is the long one, and the two are not symmetric: padding a short run
+    is the only way to reach a buffer Blender will accept, whereas a long run
+    could just as well have been taken as evidence that the declared width and
+    height were wrong.  It is not.  The dimensions are what the texture
+    coordinates were authored against, so they win and the surplus is
+    discarded; the leading values, which are the ones the declared size does
+    describe, survive unshifted.
+    """
+    source = os.path.join(FIXTURES, "30_pixeltexture_short_hex.wrl")
+    with open(source, encoding="utf-8") as handle:
+        text = handle.read()
+    # Still a 2x2 image -- four pixels declared -- but six values supplied.
+    # The two extra ones are distinct from every pixel already present, so a
+    # decoder that let them through anywhere in the buffer would be visible.
+    text = text.replace("0x0000FF 0x0\n", "0x0000FF 0x0\n      0xFFFF00 0x00FFFF\n")
+    assert "0xFFFF00" in text, "the fixture no longer has the line this test edits"
+
+    tmpdir = tempfile.mkdtemp(prefix="io_scene_x3d_tests_")
+    try:
+        path = os.path.join(tmpdir, "overlong.wrl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        with captured_importer_warnings() as messages:
+            image = base_color_image_at(path)
+        warned = [m for m in messages if "pixel count in PixelTexture" in m]
+        assert len(warned) == 1, (
+            "expected one pixel-count warning, got %r" % (messages,))
+        assert "Pixels: 6" in warned[0], (
+            "the warning does not report the supplied count: %r" % (warned[0],))
+        # Declared dimensions kept, buffer sized from them, and the first four
+        # values retained in order -- identical to the short-form fixture,
+        # because the surplus is dropped rather than displacing anything.
+        assert_pixels(image, [
+            (1.0, 0.0, 0.0, 1.0),   # 0xFF0000
+            (0.0, 1.0, 0.0, 1.0),   # 0x00FF00
+            (0.0, 0.0, 1.0, 1.0),   # 0x0000FF
+            (0.0, 0.0, 0.0, 1.0),   # 0x0
+        ], "surplus values")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 TESTS = [
     test_extension_registers,
     test_single_line_string,
@@ -1737,6 +1898,10 @@ TESTS = [
     test_mixed_selection_imports_the_readable_file,
     test_mixed_selection_with_an_unparsable_sibling_still_finishes,
     test_selection_of_only_vrml1_files_is_cancelled,
+    test_pixeltexture_short_hex_values_are_read,
+    test_pixeltexture_rgba_values_keep_all_four_bytes,
+    test_pixeltexture_count_mismatch_no_longer_raises,
+    test_pixeltexture_excess_values_are_truncated,
 ]
 
 if SELF_TEST:

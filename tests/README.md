@@ -66,6 +66,8 @@ third-party or archive content is committed here.
 | `27_vrml1_header_in_body.wrl` | VRML97 that quotes the VRML 1.0 header in a comment and a string — must still import |
 | `28_headerless.wrl` | No header at all, as historical files sometimes are — behaviour is preserved, not tightened |
 | `29_vrml2_no_root_node.wrl` | **Holds no node on purpose**: VRML97 that fails to parse, used to pin the multi-file accounting boundary |
+| `30_pixeltexture_short_hex.wrl` | A `PixelTexture` holding one value with its leading zeros dropped (`0x0`) — must decode as a pixel |
+| `31_pixeltexture_rgba.wrl` | A four-plane `PixelTexture` whose values are eight digits wide — all four bytes must survive |
 
 ## A note on the unterminated fixture
 
@@ -579,3 +581,70 @@ The message names both the version refused and the versions that would work:
 parser and `__init__.py` documents it as partially supported. Naming the encoding the
 importer actually reads keeps the message from promising more than it delivers. The
 tests assert that substance rather than the exact wording.
+
+## The `PixelTexture` fixtures (`30`–`31`)
+
+### The field holds integers, not fixed-width colours
+
+A `PixelTexture`'s `image` field is a width, a height, a plane count, and then one
+`SFInt32` per pixel. Those integers are conventionally written in hexadecimal, but they
+are still integers: how many digits appear depends on the *value*, not on the plane
+count. A one-plane texture writes `0xFF`, a four-plane one writes `0xAABBCCDD`, and any
+generator is free to drop leading zeros — black is as legitimately `0x0` as it is
+`0x000000`.
+
+The importer read them with `0x[0-9a-fA-F]{6}`, a fixed six digits, which is wrong in
+both directions and fails in two quite different ways:
+
+- **Short tokens are skipped entirely.** The pattern never matches `0x0`, so those
+  pixels vanish from the decoded run and it comes out shorter than `width * height`.
+  `Image.pixels` is sized from the image's own dimensions and refuses any other length,
+  so the assignment raises `ValueError` and takes the whole import down — one
+  abbreviated pixel costs every object in the file. `30` is that case, with a single
+  `0x0` among three ordinary six-digit values.
+- **Long tokens are truncated.** Against `0xFF000080` the pattern matches the first six
+  digits and leaves the last two behind, so the count still looks right and nothing
+  raises — the decoder just reads `0xFF0000` as a four-plane value, which shifts every
+  channel along by one and invents an alpha. `31` pins that, with a different alpha per
+  pixel so a test cannot pass by assuming opaque.
+
+Matching the whole token (`0x[0-9a-fA-F]+`) reads both correctly, because the token
+boundary is what actually delimits a value.
+
+Both fixtures assert the decoded colours and alpha, not merely that the import
+survived: the second failure never raised in the first place, and a test that only
+counted pixels would have gone on passing through it. Comparing the whole buffer in
+order also pins pixel order — VRML and Blender both index from the bottom-left row
+upwards, and the decoder writes values straight through, so this lane changes no
+orientation.
+
+### A declared size the data cannot fill
+
+Correcting the pattern is what fixes the historical file this came from — an independent
+parse of it finds exactly `100 * 97` values, so nothing was ever wrong with the asset.
+But a genuine disagreement between the declared size and the data is still possible in
+content this old, and the importer already noticed it: it logged a warning and then
+assigned the mismatched buffer anyway, which is the `ValueError` again.
+
+The warning now acts. The declared dimensions are kept — they are what the texture
+coordinates were authored against — and the buffer is reconciled to them, so a bad
+texture costs the texture rather than the import.
+
+The two directions are not symmetric, and both are pinned:
+
+- **Fewer values than declared** — the run is padded. There is no alternative here:
+  a short buffer is one Blender will not accept at any size.
+  `test_pixeltexture_count_mismatch_no_longer_raises` builds the case at run time by
+  relabelling `30` as a 3x2 image.
+- **More values than declared** — the surplus is discarded, and the leading values
+  survive unshifted. This one is a real choice rather than a forced one: an overlong run
+  could equally be read as evidence that the declared width and height were wrong. It is
+  not read that way, because the geometry's texture coordinates were authored against
+  the declared size and quietly resizing the image would move the texture on the model.
+  `test_pixeltexture_excess_values_are_truncated` builds it by appending two further
+  values to `30` while leaving it declared 2x2, and asserts the surviving pixels rather
+  than only the buffer length — truncation and a reordering that happened to drop two
+  values are indistinguishable on counts alone.
+
+Both cases are generated at run time from `30` rather than committed as fixtures, so
+the repository holds no file that is malformed in a second, unrelated way.

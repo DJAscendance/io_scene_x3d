@@ -3453,8 +3453,16 @@ def appearance_LoadPixelTexture(pixelTexture, ancestry):
         """
         Read all hexadecimal pixel color values, distributed across multiple fields (mutliline)
         """
-        # Use a regular expression to find all hexadecimal color values
-        hex_pattern = re.compile(r'0x[0-9a-fA-F]{6}')
+        # Match the whole hexadecimal token, however many digits it carries.
+        # A PixelTexture value is a plain SFInt32 written in hex, so the width
+        # follows the number and not the plane count: a 1-plane texture writes
+        # 0xFF, an RGBA one writes 0xAABBCCDD, and any generator is free to
+        # drop leading zeros (0x0 for black).  A fixed six-digit pattern read
+        # neither -- it skipped the short tokens outright, which left the
+        # decoded run shorter than width * height, and it truncated the long
+        # ones to their first six digits, which silently discarded a byte of
+        # every RGBA pixel.
+        hex_pattern = re.compile(r'0x[0-9a-fA-F]+')
         pixel_colors = hex_pattern.findall(data_string)
         # Convert hexadecimal color values to integers
         pixel_colors = [int(color, 0) for color in pixel_colors]
@@ -3468,8 +3476,15 @@ def appearance_LoadPixelTexture(pixelTexture, ancestry):
     pixels = extract_pixel_colors(str(pixelTexture))  # converting to string may not be ideal, but works
     if len(pixels) == 0:
         pixels = image[3:]
-    if len(pixels) != w * h:
+    if len(pixels) not in {0, w * h}:
+        # Blender sizes Image.pixels from the image's own dimensions and
+        # refuses any other length, so a declared size the data does not fill
+        # has to be reconciled here or the assignment below raises.  Keep the
+        # declared dimensions -- they are what the texture coordinates were
+        # authored against -- and pad the missing tail with zeroes rather than
+        # losing the texture altogether.
         logger.warning(f"ImportX3D warning: pixel count in PixelTexture is off. Pixels: {len(pixels)}, Width: {w}, Height: {h}")
+        pixels = (pixels + [0] * (w * h))[:w * h]
 
     bpyima = bpy.data.images.new("PixelTexture", w, h, alpha=has_alpha, float_buffer=True)
     if not has_alpha:
