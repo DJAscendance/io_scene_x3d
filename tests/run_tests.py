@@ -1,0 +1,286 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Headless importer regression tests for the Web3D X3D/VRML2 extension.
+
+Run from the repository root with:
+
+    blender --background --factory-startup --python tests/run_tests.py
+
+Exit status is 0 when every test passes and 1 otherwise, so the runner can be
+used directly as a CI step.
+
+Design notes
+------------
+* The extension is loaded straight out of ``source/`` under a private module
+  name.  Nothing is installed into the user's Blender configuration and
+  ``--factory-startup`` keeps their preferences out of the run.
+* ``sys.dont_write_bytecode`` is set before the extension is imported.  Blender
+  ignores the ``PYTHONDONTWRITEBYTECODE`` environment variable, so without this
+  the checkout collects ``__pycache__`` directories.
+* Every path is derived from ``__file__``; nothing here is tied to a particular
+  machine or checkout location.
+* ``--self-test`` runs an extra case that is expected to fail, proving the
+  runner actually detects and reports failures rather than always printing
+  green.
+"""
+
+import os
+import sys
+import traceback
+
+sys.dont_write_bytecode = True
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(TESTS_DIR)
+SOURCE_DIR = os.path.join(REPO_ROOT, "source")
+FIXTURES = os.path.join(TESTS_DIR, "fixtures")
+
+# Argument parsing: Blender passes its own argv, ours follows a '--' separator
+# when present.  Accept the flag either way so both invocations work.
+SELF_TEST = "--self-test" in sys.argv
+
+import bpy  # noqa: E402  (must follow dont_write_bytecode)
+
+
+def load_extension():
+    """Import the add-on from ``source/`` and register it."""
+    import importlib.util
+
+    name = "io_scene_x3d_under_test"
+    if name in sys.modules:
+        return sys.modules[name]
+
+    spec = importlib.util.spec_from_file_location(
+        name,
+        os.path.join(SOURCE_DIR, "__init__.py"),
+        submodule_search_locations=[SOURCE_DIR],
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    module.register()
+    return module
+
+
+def reset_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def import_fixture(filename):
+    """Import a fixture and return a small summary of what arrived."""
+    reset_scene()
+    bpy.ops.import_scene.x3d(filepath=os.path.join(FIXTURES, filename))
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    return {
+        "objects": len(bpy.data.objects),
+        "meshes": len(meshes),
+        "verts": sum(len(o.data.vertices) for o in meshes),
+        "polys": sum(len(o.data.polygons) for o in meshes),
+    }
+
+
+# --------------------------------------------------------------------------
+# Test cases.  Each raises AssertionError (or any exception) to fail.
+# --------------------------------------------------------------------------
+
+def test_extension_registers():
+    load_extension()
+    assert hasattr(bpy.ops.import_scene, "x3d"), "import operator not registered"
+    assert hasattr(bpy.ops.export_scene, "x3d"), "export operator not registered"
+
+
+def test_single_line_string():
+    """Control: ordinary one-line quoted strings still parse."""
+    r = import_fixture("01_single_line_string.wrl")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+    assert r["polys"] == 1, "expected 1 face, got %d" % r["polys"]
+
+
+def test_multiline_string_over_guard():
+    """A legal quoted string spanning 8 physical lines must parse.
+
+    This is the regression: a fixed four-line continuation ceiling rejected
+    this file outright.
+    """
+    r = import_fixture("02_multiline_string_over_guard.wrl")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+    assert r["polys"] == 1, "expected 1 face, got %d" % r["polys"]
+
+
+def test_multiline_string_long():
+    """A legal quoted string spanning ~48 physical lines must parse.
+
+    Deliberately far past any plausible raised ceiling, so that swapping one
+    magic constant for a larger one does not make this pass.
+    """
+    r = import_fixture("03_multiline_string_long.wrl")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+    assert r["polys"] == 1, "expected 1 face, got %d" % r["polys"]
+
+
+def test_unterminated_string_does_not_raise_index_error():
+    """End-to-end safety check on a file whose quoted string is never closed.
+
+    This test does NOT prove that the malformed file is rejected, because it is
+    not rejected today.  ``vrmlFormat()`` discards the opening quote of a string
+    that never closes, so the file never reaches the continuation loop in
+    ``__parse()``; it is parsed as ordinary words and imported without any
+    complaint.  The malformed string is silently accepted and discarded.
+
+    That preprocessor behaviour is a **separate known defect** and is
+    deliberately left alone by this patch.  Do not read a pass here as evidence
+    that unterminated input is handled correctly.
+
+    What this test does pin down is that such a file cannot take the importer
+    down in an uncontrolled way: it must terminate rather than hang, and must
+    never surface a bare ``IndexError`` from walking off the end of the line
+    list.  The corrected continuation-loop EOF path is exercised directly by
+    ``test_unterminated_string_at_eof_is_controlled``, which is the test that
+    actually distinguishes pristine from patched behaviour.
+    """
+    try:
+        import_fixture("04_multiline_string_unterminated.wrl")
+    except Exception as exc:  # noqa: BLE001
+        text = "%s: %s" % (type(exc).__name__, exc)
+        assert "IndexError" not in text, (
+            "unterminated string produced a raw IndexError instead of a "
+            "controlled parse error: %s" % text
+        )
+
+
+def test_unterminated_string_at_eof_is_controlled():
+    """The continuation loop must stop at input exhaustion, not walk past it.
+
+    Exercised directly, because the preprocessor prevents a real file from
+    reaching this branch (see the note above).  Before the fix this raised
+    either the fixed-budget "infinite loop" error or an IndexError from
+    ``lines[i]``; it must now raise a parse error that names the problem.
+    """
+    ext = load_extension()
+    ix = ext.import_x3d
+
+    # Mirror the shape vrml_parse() builds, but truncate the input in the
+    # middle of a quoted string so the line list runs out before the quote
+    # closes.
+    ix.lines[:] = [
+        "root_node____", "{",
+        "dymmy_node", "{",
+        'url "vrmlscript:',
+        "continuation line 1",
+        "continuation line 2",
+    ]
+    root = ix.vrmlNode(None, ix.NODE_NORMAL, -1)
+    root.setRoot(os.path.join(FIXTURES, "04_multiline_string_unterminated.wrl"))
+    try:
+        root.parse(0)
+    except IndexError as exc:
+        raise AssertionError(
+            "continuation loop walked off the end of the line list: %s" % exc)
+    except Exception as exc:  # noqa: BLE001
+        assert "unterminated" in str(exc).lower(), (
+            "expected an 'unterminated string' parse error, got: %s" % exc)
+        return
+    raise AssertionError("running out of input did not raise a parse error")
+
+
+def test_escaped_quotes_do_not_terminate_string():
+    """Escaped quotes inside a multiline string must not end it early.
+
+    Quote parity is what drives the continuation loop, so miscounting an
+    escaped ``\\"`` closes the string in the wrong place.  The fixture carries
+    an odd number of escaped quotes precisely so that such a regression flips
+    the parity rather than cancelling out.
+
+    Geometry alone is too blunt a detector here -- a mis-terminated string
+    corrupts the script body while leaving the following Shape intact -- so
+    the field value itself is checked.  Escapes must survive the round trip
+    resolved: ``\\"`` arrives as ``"`` and ``\\\\`` as a single backslash.
+    """
+    r = import_fixture("06_multiline_string_escaped_quotes.wrl")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+    assert r["polys"] == 1, "expected 1 face, got %d" % r["polys"]
+
+    ext = load_extension()
+    ix = ext.import_x3d
+    root, msg = ix.vrml_parse(
+        os.path.join(FIXTURES, "06_multiline_string_escaped_quotes.wrl"))
+    assert root is not None, "fixture failed to parse: %s" % msg
+
+    scripts = []
+
+    def collect(node):
+        try:
+            if node.getSpec() == "Script":
+                scripts.append(node)
+        except Exception:  # noqa: BLE001 - root/array nodes have no spec
+            pass
+        for child in getattr(node, "children", []):
+            collect(child)
+
+    collect(root)
+    assert scripts, "Script node not found in parsed fixture"
+
+    url = scripts[0].getFieldAsString("url", None, [])
+    assert url is not None, (
+        "Script url field was lost -- the string was terminated at an escaped "
+        "quote instead of the real closing quote")
+    for expected in ('var first = "quoted text";',
+                     "var backslash = \\;",
+                     "function initialize()"):
+        assert expected in url, (
+            "escaped-quote round trip lost %r; got: %r" % (expected, url[:200]))
+
+
+def test_x3d_smoke():
+    """The XML path must be unaffected by classic-syntax changes."""
+    r = import_fixture("05_smoke.x3d")
+    assert r["verts"] == 4, "expected 4 vertices, got %d" % r["verts"]
+
+
+def test_self_test_sentinel():
+    """Always fails. Only registered under --self-test."""
+    raise AssertionError("intentional failure proving the runner reports failures")
+
+
+TESTS = [
+    test_extension_registers,
+    test_single_line_string,
+    test_multiline_string_over_guard,
+    test_multiline_string_long,
+    test_unterminated_string_does_not_raise_index_error,
+    test_unterminated_string_at_eof_is_controlled,
+    test_escaped_quotes_do_not_terminate_string,
+    test_x3d_smoke,
+]
+
+if SELF_TEST:
+    TESTS.append(test_self_test_sentinel)
+
+
+def main():
+    print("=" * 68)
+    print("io_scene_x3d importer regression tests")
+    print("Blender %s" % bpy.app.version_string)
+    print("repo: %s" % REPO_ROOT)
+    print("=" * 68)
+
+    passed, failed = 0, []
+    for test in TESTS:
+        name = test.__name__
+        try:
+            test()
+        except Exception as exc:  # noqa: BLE001
+            failed.append((name, exc))
+            print("FAIL  %s" % name)
+            first = traceback.format_exc().strip().splitlines()[-1]
+            print("      %s" % first[:160])
+        else:
+            passed += 1
+            print("ok    %s" % name)
+
+    print("-" * 68)
+    print("%d passed, %d failed" % (passed, len(failed)))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

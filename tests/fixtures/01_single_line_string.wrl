@@ -1,0 +1,22 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+# Control case: ordinary single-line quoted strings must keep parsing.
+
+WorldInfo {
+  title "Single line title"
+  info [ "one line of info" ]
+}
+
+Shape {
+  appearance Appearance {
+    material Material {
+      diffuseColor 0.8 0.2 0.2
+    }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate {
+      point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ]
+    }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

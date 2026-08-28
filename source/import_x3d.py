@@ -1298,20 +1298,27 @@ class vrmlNode(object):
                         if (quote_count % 2) == 1:  # odd number, indicating unterminated VRML string
                             logger.info("__parse: handling multiline VRML string")
                             accumulated_lines = l
+                            string_start = i
                             logger.debug("accumulated_line: %i \n %s" % (quote_count,accumulated_lines) )
-                            LOOP_GUARD = 4
 
-                            while 1:
-                                LOOP_GUARD -= 1
-                                if LOOP_GUARD < 0:
-                                    raise Exception("__parse: infinite loop in handling multiline VRML string")
+                            # A quoted string may legally span any number of
+                            # physical lines, so the continuation is bounded by
+                            # the input rather than by a fixed line budget.
+                            # Forward progress is what has to be guaranteed
+                            # here: `i` advances on every iteration and `lines`
+                            # is finite, so the loop always reaches either the
+                            # closing quote or the end of the input.
+                            while (quote_count % 2) == 1:
                                 i += 1
-                                accumulated_lines = accumulated_lines +"\n" + lines[i]
+                                if i >= len(lines):
+                                    raise Exception(
+                                        "__parse: unterminated VRML string starting at line %i"
+                                        % string_start)
+                                accumulated_lines = accumulated_lines + "\n" + lines[i]
                                 quote_count = vrml_count_quote(accumulated_lines)
-                                if (quote_count % 2) == 0:  # even number, VRML string completed
-                                    value = accumulated_lines
-                                    break
                                 logger.debug("accumulated_line: %i \n %s" % (quote_count,accumulated_lines) )
+
+                            value = accumulated_lines  # even count: string completed
 
                         value_all = vrml_split(value)
                         logger.debug("vrml_split value |%s| --> |%s|" % (value, value_all))

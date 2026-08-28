@@ -1,0 +1,65 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+# A legal quoted string spanning ~50 physical lines. Distinguishes a
+# structural fix from merely raising a fixed continuation ceiling.
+
+DEF LongScript Script {
+  url "vrmlscript:
+    // continuation line 1 of a legitimately long script body
+    // continuation line 2 of a legitimately long script body
+    // continuation line 3 of a legitimately long script body
+    // continuation line 4 of a legitimately long script body
+    // continuation line 5 of a legitimately long script body
+    // continuation line 6 of a legitimately long script body
+    // continuation line 7 of a legitimately long script body
+    // continuation line 8 of a legitimately long script body
+    // continuation line 9 of a legitimately long script body
+    // continuation line 10 of a legitimately long script body
+    // continuation line 11 of a legitimately long script body
+    // continuation line 12 of a legitimately long script body
+    // continuation line 13 of a legitimately long script body
+    // continuation line 14 of a legitimately long script body
+    // continuation line 15 of a legitimately long script body
+    // continuation line 16 of a legitimately long script body
+    // continuation line 17 of a legitimately long script body
+    // continuation line 18 of a legitimately long script body
+    // continuation line 19 of a legitimately long script body
+    // continuation line 20 of a legitimately long script body
+    // continuation line 21 of a legitimately long script body
+    // continuation line 22 of a legitimately long script body
+    // continuation line 23 of a legitimately long script body
+    // continuation line 24 of a legitimately long script body
+    // continuation line 25 of a legitimately long script body
+    // continuation line 26 of a legitimately long script body
+    // continuation line 27 of a legitimately long script body
+    // continuation line 28 of a legitimately long script body
+    // continuation line 29 of a legitimately long script body
+    // continuation line 30 of a legitimately long script body
+    // continuation line 31 of a legitimately long script body
+    // continuation line 32 of a legitimately long script body
+    // continuation line 33 of a legitimately long script body
+    // continuation line 34 of a legitimately long script body
+    // continuation line 35 of a legitimately long script body
+    // continuation line 36 of a legitimately long script body
+    // continuation line 37 of a legitimately long script body
+    // continuation line 38 of a legitimately long script body
+    // continuation line 39 of a legitimately long script body
+    // continuation line 40 of a legitimately long script body
+    // continuation line 41 of a legitimately long script body
+    // continuation line 42 of a legitimately long script body
+    // continuation line 43 of a legitimately long script body
+    // continuation line 44 of a legitimately long script body
+    // continuation line 45 of a legitimately long script body
+    function initialize() { }
+  "
+}
+
+Shape {
+  appearance Appearance {
+    material Material { diffuseColor 0.3 0.8 0.3 }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

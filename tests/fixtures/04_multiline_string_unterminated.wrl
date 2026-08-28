@@ -1,0 +1,13 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+# MALFORMED ON PURPOSE: the quoted string below is never closed before EOF.
+# The importer must fail in a controlled way, not hang and not silently accept.
+
+DEF Broken Script {
+  url "vrmlscript:
+    // continuation line 1
+    // continuation line 2
+    // continuation line 3
+    // continuation line 4
+    // continuation line 5
+    // this string is never closed

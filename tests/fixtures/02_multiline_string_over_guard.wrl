@@ -1,0 +1,29 @@
+#VRML V2.0 utf8
+# Project-authored synthetic regression fixture (io_scene_x3d tests).
+# A legal VRML97 quoted string spanning more than four physical lines.
+# Historically rejected by a fixed four-line continuation ceiling.
+
+DEF Mover Script {
+  url "vrmlscript:
+    // continuation line 1
+    // continuation line 2
+    // continuation line 3
+    // continuation line 4
+    // continuation line 5
+    function initialize() { }
+  "
+}
+
+Shape {
+  appearance Appearance {
+    material Material {
+      diffuseColor 0.2 0.6 0.9
+    }
+  }
+  geometry IndexedFaceSet {
+    coord Coordinate {
+      point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ]
+    }
+    coordIndex [ 0, 1, 2, 3, -1 ]
+  }
+}

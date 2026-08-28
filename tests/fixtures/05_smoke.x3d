@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE X3D PUBLIC "ISO//Web3D//DTD X3D 3.3//EN" "https://www.web3d.org/specifications/x3d-3.3.dtd">
+<!-- Project-authored synthetic regression fixture (io_scene_x3d tests).
+     XML-encoding smoke test: proves the X3D path is unaffected by classic-syntax work. -->
+<X3D profile="Immersive" version="3.3">
+  <head>
+    <meta name="title" content="smoke"/>
+  </head>
+  <Scene>
+    <Shape>
+      <Appearance>
+        <Material diffuseColor="0.8 0.8 0.2"/>
+      </Appearance>
+      <IndexedFaceSet coordIndex="0 1 2 3 -1">
+        <Coordinate point="0 0 0 1 0 0 1 1 0 0 1 0"/>
+      </IndexedFaceSet>
+    </Shape>
+  </Scene>
+</X3D>
